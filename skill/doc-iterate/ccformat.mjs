@@ -252,10 +252,9 @@ export function threadRemoveChanges(doc, t) {
 
 /**
  * Offset of the end of the last line of the block (paragraph, list item, table, fence or other masked block, heading line) holding offset.
- * @param {string} doc @param {number} offset
+ * @param {string} doc @param {number} offset @param {[number, number][]} [ranges] mask(doc).ranges, when the caller has them
  */
-export function blockEnd(doc, offset) {
-  const { ranges } = mask(doc);
+export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
   const lineEnd = (/** @type {number} */ o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
   const multi = (/** @type {number} */ s, /** @type {number} */ e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
   let ls = doc.lastIndexOf('\n', offset - 1) + 1, le = lineEnd(offset);
@@ -269,4 +268,25 @@ export function blockEnd(doc, offset) {
     le = ne;
   }
   return le;
+}
+
+/**
+ * Offset of the start of the first line of the block holding offset: the inverse of blockEnd.
+ * @param {string} doc @param {number} offset @param {[number, number][]} [ranges] mask(doc).ranges, when the caller has them
+ */
+export function blockStart(doc, offset, ranges = mask(doc).ranges) {
+  const lineStart = (/** @type {number} */ o) => doc.lastIndexOf('\n', o - 1) + 1;
+  const lineEnd = (/** @type {number} */ o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
+  const multi = (/** @type {number} */ s, /** @type {number} */ e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
+  let ls = lineStart(offset), le = lineEnd(offset);
+  const r = multi(ls, le);
+  if (r) return lineStart(r[0]);
+  if (!doc.slice(ls, le).trim()) return ls;
+  while (ls > 0 && !STARTER.test(doc.slice(ls, le))) {
+    const pe = ls - 1, ps = lineStart(pe), prev = doc.slice(ps, pe);
+    if (!prev.trim() || HEADING.test(prev) || multi(ps, pe)) break;
+    ls = ps;
+    le = pe;
+  }
+  return ls;
 }

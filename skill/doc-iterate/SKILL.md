@@ -1,0 +1,72 @@
+---
+name: doc-iterate
+description: Work through the Claude Code comments (questions, comments, research requests) the user left in an Obsidian note, without overwriting the user's own edits, then commit the result. Use for "/doc-iterate", "/doc-iterate <note>", "address my comments in <note>", "answer my questions in <note>", "go through the Claude comments".
+---
+
+# /doc-iterate
+
+The user highlighted text in a Markdown note in a git-controlled Obsidian vault and left notes for you. Address every open note. Never overwrite text the user wrote.
+
+`H` below means `node "<this skill's base directory>/doc-iterate.mjs"`. It prints JSON. Always quote the note path.
+
+## Comment format
+- A note is `{>>cc-<id> <kind>: <body><<}`. The id is 4 characters from `[a-z0-9]`. The user writes the kinds `question`, `comment` and `research`. Only you write `reply`.
+- An anchor is an optional highlight `{==text==}` followed directly by one or more notes with the same id. An anchor without a highlight is a point anchor in its own paragraph. Its first note starts with `[on "<quoted text>"]`.
+- A thread is `waiting` when its last note is a reply, and `open` otherwise.
+- Bodies are entity-encoded: `&#124;` is `|`, `<br>` is a newline, and so on. `H start` gives you decoded bodies.
+- Markup inside code, frontmatter, `$$` blocks and `%%` blocks is not a comment.
+
+## Steps
+1. **Pick the note.** Use `$ARGUMENTS`. If it is empty, run `H find`. It returns `notes: [{path, open, waiting}]`, newest first. With one note, use it. With several, list them and ask. With none, say there are no open comments and stop.
+2. **Run `H start "<note>"`.**
+   - Exit 1: say "No open comments in <note>." and stop.
+   - Exit 2: report `error` and stop.
+   - Exit 0: tell the user "Working on <note>: N threads. Don't type in this note until I report back." Mention any `warnings`.
+3. **Read `userDiff`.** It is null on a first pass. It is a word diff (`[-old-]{+new+}`) of the user's edits since your last pass, with comment markup stripped. If it ends with a truncation line, Read `diffFile`. These edits are authoritative. Never revert or reword them unless a comment asks. Summarise them in at most 3 bullets for the report.
+4. **Plan every `open` thread in document order before you edit anything.** Skip `waiting` threads. Within a thread, a later user note overrides an earlier one.
+   - question: work out the answer. You answer in chat, and the note only loses the markup.
+   - comment: draft the rewrite of `text` (inline anchor) or of `block` (point anchor).
+   - research: search the vault first, then the web. Use at most 5 sources.
+5. **Run `H start "<note>" --refresh`**, then Read the note. Use the refreshed JSON from here on.
+6. **Edit the note with the Edit tool only.** Never use Write, Bash, sed or a script on the note. Do the research insertions first, because an `insertAt` string can contain another thread's markup.
+   - research: Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. Then replace `remove` with `text`. If you found nothing useful, reply instead.
+     ```
+     <indent>> [!info] Research: <topic>
+     <indent>> <findings, at most 6 lines, each starting with "<indent>> ">
+     <indent>> Sources: [Title](https://url), [[Vault note]]
+     ```
+   - question: replace `remove` with `text` exactly. `text` is empty for a point anchor, so the markup is deleted.
+   - comment, inline anchor: replace `raw` with your rewrite, in one Edit.
+   - comment, point anchor: replace `block` followed by `remove` with your rewrite of `block`, in one Edit.
+   - A comment you should not apply (it is ambiguous, conflicts with a user edit, or needs changes outside its highlight, such as "rename X everywhere"): keep the markup and append a reply right after the anchor's last note, `{>>cc-<id> reply: <encoded text><<}`, asking your question or proposing the change. Get the encoded text from `H encode '<text>'`. If the text contains a single quote, write it to a file and run `H encode --file "<file>"`.
+   - Use `raw`, `remove`, `insertAt` and `block` exactly as given. Change no text outside them, and never touch a note you did not write except by resolving the threads `start` returned.
+   - If Edit reports that the string was not found, Read the note again and re-plan that thread.
+7. **Write a summary file** in your scratchpad. Put one line per thread (`<id> <kind>: <what you did>`), then a `Q&A` section with every question and its full answer. It becomes the commit message body.
+8. **Run `H finish "<note>" --summary "<file>"`.**
+   - Exit 0: the result is committed. Keep `checkpoint` and `commit` for the report.
+   - Exit 2: report `error` and stop.
+   - Exit 3: nothing was committed. Fix each entry in `problems`, then run finish again.
+     - `MISMATCH` has `line`, `expected`, `actual` and `context`: text outside every thread differs from the snapshot. If your own edit caused it, Edit the text back to `expected` and rerun. If you did not write it (the user typed during the run or added a comment), do not touch it. Run `H finish "<note>" --abandon`, then tell the user that their typing and your edits are both in the note uncommitted, and that the next /doc-iterate treats all of it as theirs.
+     - `UNADDRESSED`: resolve that thread or reply to it.
+     - `WAITING_TOUCHED`: restore that waiting thread exactly as it was.
+     - `BADREPLY`: replace that reply body with the output of `H encode`.
+     - `MALFORMED`: remove the markup residue you left at that line, such as a stray `{==`, `==}`, `<<}` or partial note.
+     - `CONFLICT`: run `H finish "<note>" --abandon` and tell the user the note has git conflict markers.
+9. **Report** in the format below. Never push, pull, stash, reset, checkout, revert or merge in the vault, and never commit except through `H`.
+
+## Report
+Drop any section that would be empty. Use the first 7 characters of each commit hash.
+```
+## /doc-iterate: <note>  (commit <result>)
+**Your edits since my last pass:** <at most 3 bullets> | First pass on this note.
+### Answers
+**<id>** on "<text>": *<question>*  <full answer>
+### Changes
+- <id> comment "<text>": <what you changed>.
+- <id> research "<text>": callout after that paragraph (<n> sources).
+### Waiting on you
+- <id>: <your reply>. Answer by adding a follow-up to that comment.
+### Flagged
+- <anything you could not do, and why>
+Commits: checkpoint <checkpoint> -> result <result> (not pushed; Obsidian Git pushes them).
+```
