@@ -27,7 +27,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
    - question: work out the answer. You answer in chat, and the note only loses the markup.
    - comment: draft the rewrite of its `block`, the raw text of the paragraph, list item or table holding the anchor (for a point anchor, the block above it plus the anchor). You may change any text in `block`. Keep the user's edits listed in `userDiff` intact.
    - research: search the vault first, then the web. Use at most 5 sources.
-5. **Run `H start "<note>" --refresh`**, then Read the note. Use the refreshed JSON from here on.
+5. **Run `H start "<note>" --refresh`**, then Read the note. Use the refreshed JSON from here on. Never skip this, even if nothing seems to have changed. `finish` checks the note against the latest snapshot, so without the refresh any typing the user did while you planned turns into a MISMATCH, and the whole run has to be abandoned.
 6. **Edit the note with the Edit tool only.** Never use Write, Bash, sed or a script on the note. Edit in this order.
    1. research callouts first, because an `insertAt` string can contain another thread's markup. Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. The research anchor's own markup is still there after this; step 3 removes it. If you found nothing useful, reply instead.
       ```

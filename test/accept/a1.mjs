@@ -1,5 +1,6 @@
 // A1 acceptance: a fixture vault for a live /doc-iterate run, and a scorer for its result.
 // node test/accept/a1.mjs setup <dir> 1|2     node test/accept/a1.mjs score <dir> 1|2 <report.md>
+// node test/accept/a1.mjs type <dir>   simulates the user typing while Claude plans (scored when A1_TYPED=1)
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -81,6 +82,7 @@ function score() {
       ['P1 r1a1 research callout under Food, markup gone', !ids.has('r1a1') && /## Food[\s\S]*> \[!info\] Research:/.test(doc) && doc.includes('Pastéis de nata are a must.')],
       ['P1 c2a1 ambiguous comment gets a reply and waits', parsed.threads.some((t) => t.id === 'c2a1' && t.status === 'waiting')],
       ['P1 text outside threads untouched', doc.includes('Budget: $1,200 per person.') && doc.startsWith('---\ntags: [plan]\n---\n# Trip plan\n')],
+      ...(process.env.A1_TYPED ? [['P1 typing during planning kept and committed', doc.includes('Book flights early.')]] : []),
     );
   } else {
     checks.push(
@@ -98,5 +100,6 @@ function score() {
 }
 
 if (cmd === 'setup') setup();
+else if (cmd === 'type') write(read().replace('per person.', 'per person. Book flights early.'));
 else if (cmd === 'score') score();
 else { console.error('usage: a1.mjs setup|score <dir> 1|2 [report.md]'); process.exitCode = 2; }
