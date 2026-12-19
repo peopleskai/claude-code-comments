@@ -29,7 +29,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
    - research: search the vault first, then the web. Use at most 5 sources.
 5. **Run `H start "<note>" --refresh`**, then Read the note. Use the refreshed JSON from here on.
 6. **Edit the note with the Edit tool only.** Never use Write, Bash, sed or a script on the note. Edit in this order.
-   1. research callouts first, because an `insertAt` string can contain another thread's markup. Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. If you found nothing useful, reply instead.
+   1. research callouts first, because an `insertAt` string can contain another thread's markup. Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. The research anchor's own markup is still there after this; step 3 removes it. If you found nothing useful, reply instead.
       ```
       <indent>> [!info] Research: <topic>
       <indent>> <findings, at most 6 lines, each starting with "<indent>> ">
