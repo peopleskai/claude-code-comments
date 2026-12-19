@@ -2,3 +2,4 @@ node_modules/
 plugin/dist/
 .audit/
 *.log
+test/e2e/out/

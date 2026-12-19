@@ -1,0 +1,108 @@
+/* Claude Code Comments: editor highlights and the comment modal. Obsidian CSS variables only. */
+
+.cm-s-obsidian span.cm-highlight:has(> .ccc-hl, > .ccc-raw) {
+  background-color: transparent;
+}
+.ccc-hl {
+  border-radius: var(--radius-s);
+}
+.ccc-hl.ccc-question {
+  background-color: rgba(var(--color-blue-rgb), 0.22);
+}
+.ccc-hl.ccc-comment {
+  background-color: rgba(var(--color-yellow-rgb), 0.3);
+}
+.ccc-hl.ccc-research {
+  background-color: rgba(var(--color-purple-rgb), 0.22);
+}
+.ccc-hl.ccc-waiting {
+  text-decoration: underline dotted var(--text-accent);
+}
+.ccc-raw {
+  font-size: var(--font-smallest);
+  color: var(--text-faint);
+}
+
+.ccc-modal .ccc-quote {
+  color: var(--text-muted);
+  border-left: 2px solid var(--background-modifier-border);
+  padding-left: var(--size-4-2);
+  margin-bottom: var(--size-4-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ccc-modal .ccc-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  max-height: 14em;
+  overflow-y: auto;
+  margin-bottom: var(--size-4-3);
+}
+.ccc-modal .ccc-note {
+  padding: var(--size-4-1) var(--size-4-2);
+  border-radius: var(--radius-s);
+  background-color: var(--background-secondary);
+}
+.ccc-modal .ccc-note-claude {
+  background-color: var(--background-modifier-hover);
+}
+.ccc-modal .ccc-note-who {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.ccc-modal .ccc-note-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ccc-modal .ccc-kinds {
+  display: flex;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-3);
+}
+.ccc-modal .ccc-kind {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--size-2-1);
+  height: auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  text-align: left;
+  white-space: normal;
+}
+.ccc-modal .ccc-kind-label {
+  font-weight: var(--font-semibold);
+}
+.ccc-modal .ccc-kind-desc {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.ccc-modal .ccc-kind.is-active {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.ccc-modal .ccc-kind.is-active .ccc-kind-desc {
+  color: var(--text-on-accent);
+}
+.ccc-modal .ccc-textarea {
+  width: 100%;
+  min-height: 6em;
+  resize: vertical;
+}
+.ccc-modal .ccc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-3);
+}
+.ccc-modal .ccc-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+.ccc-modal .ccc-actions {
+  display: flex;
+  gap: var(--size-4-2);
+}
