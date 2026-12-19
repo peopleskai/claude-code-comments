@@ -1,0 +1,23 @@
+{
+  "name": "claude-code-comments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Obsidian plugin + Claude Code /doc-iterate skill: leave questions, comments and research requests on a note for Claude Code to address.",
+  "scripts": {
+    "build": "tsc --noEmit -p plugin && node plugin/esbuild.config.mjs",
+    "test": "node --test \"test/unit/*.test.mjs\"",
+    "test:lab": "node test/lab/skill-git.lab.mjs",
+    "test:e2e": "node test/e2e/plugin.cdp.mjs",
+    "install-vault": "node scripts/install.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "claude-code-comments",
+  "name": "Claude Code Comments",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.1",
+  "description": "Highlight text and leave a question, comment or research request for Claude Code. Run /doc-iterate in Claude Code to address them.",
+  "author": "peopleskai",
+  "isDesktopOnly": true
+}
