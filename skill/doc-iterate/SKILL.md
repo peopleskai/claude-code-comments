@@ -22,7 +22,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
    - Exit 1: say "No open comments in <note>." and stop.
    - Exit 2: report `error` and stop.
    - Exit 0: tell the user "Working on <note>: N threads. Don't type in this note until I report back." Mention any `warnings`.
-3. **Read `userDiff`.** It is null on a first pass. It is a word diff (`[-old-]{+new+}`) of the user's edits since your last pass, with comment markup stripped. If it ends with a truncation line, Read `diffFile`. These edits are authoritative. Never revert or reword them unless a comment asks. Summarise them in at most 3 bullets for the report.
+3. **Read `userDiff`.** It is null on a first pass. It is a word diff (`[-old-]{+new+}`) of the user's edits since your last pass, with comment markup stripped. If it ends with a truncation line, Read `diffFile`. These edits are authoritative. Never revert or reword them, except inside the highlight of a comment that asks you to. If a comment asks you to change one elsewhere, reply proposing the change instead. Summarise them in at most 3 bullets for the report.
 4. **Plan every `open` thread in document order before you edit anything.** Skip `waiting` threads. Within a thread, a later user note overrides an earlier one.
    - question: work out the answer. You answer in chat, and the note only loses the markup.
    - comment: draft the rewrite of its `block`, the raw text of the paragraph, list item or table holding the anchor (for a point anchor, the block above it plus the anchor). You may change any text in `block`. Keep the user's edits listed in `userDiff` intact.
@@ -48,6 +48,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
      - `MISMATCH` has `line`, `expected`, `actual` and `context`: text outside every thread and every resolved comment's `block` differs from the snapshot. If your own edit caused it, Edit the text back to `expected` and rerun. If you did not write it (the user typed during the run or added a comment), do not touch it. Run `H finish "<note>" --abandon`, then tell the user that their typing and your edits are both in the note uncommitted, and that the next /doc-iterate treats all of it as theirs.
      - `UNADDRESSED`: resolve that thread or reply to it.
      - `WAITING_TOUCHED`: restore that waiting thread exactly as it was.
+     - `USER_EDIT_LOST` has `thread`, `kind` and `text`. Your rewrite of that comment's `block` dropped or reworded `text`, which the user added since your last pass (`insert`), or put back `text`, which the user deleted (`delete`). Restore the user's version exactly. If the comment really requires changing it, put the original `block` back and reply proposing the change.
      - `BADREPLY`: replace that reply body with the output of `H encode`.
      - `MALFORMED`: remove the markup residue you left at that line, such as a stray `{==`, `==}`, `<<}` or partial note.
      - `CONFLICT`: run `H finish "<note>" --abandon` and tell the user the note has git conflict markers.

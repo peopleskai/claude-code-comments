@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { anchorRaw, encode, parse, removeString, strip } from './ccformat.mjs';
-import { buildPattern, guard } from './guard.mjs';
+import { buildPattern, guard, userEdits } from './guard.mjs';
 
 class Refusal extends Error {}
 
@@ -232,7 +232,8 @@ function start(note, refresh) {
   const baseline = findBaseline(ctx, cpb);
   const head = treeEntry(ctx, 'HEAD');
   const checkpoint = head?.blob === cpb ? ctx.git(['rev-parse', 'HEAD']).stdout.trim() : commitBlob(ctx, cpb, `doc-iterate: checkpoint ${path.posix.basename(ctx.P)}\n`, warnings);
-  const diff = baseline ? userDiff(ctx, catBlob(ctx, baseline.blob), cp, baseline.path !== ctx.P ? baseline.path : null) : null;
+  const base = baseline ? catBlob(ctx, baseline.blob) : '';
+  const diff = baseline ? userDiff(ctx, base, cp, baseline.path !== ctx.P ? baseline.path : null) : null;
 
   const pattern = buildPattern(cp, parsed);
   const threads = parsed.threads.map((t) => {
@@ -249,7 +250,7 @@ function start(note, refresh) {
     }
     return out;
   });
-  writeSession(ctx, { P: ctx.P, CPB: cpb, checkpoint, baseline, ids: Object.fromEntries(parsed.threads.map((t) => [t.id, t.status])), started: new Date().toISOString() });
+  writeSession(ctx, { P: ctx.P, CPB: cpb, checkpoint, baseline, ids: Object.fromEntries(parsed.threads.map((t) => [t.id, t.status])), userEdits: baseline ? userEdits(base, cp) : [], started: new Date().toISOString() });
   return {
     code: 0,
     out: { ok: true, vault: ctx.vault, path: ctx.P, checkpoint, blob: cpb, baseline, userDiff: diff ? diff.display : null, diffFile: diff ? diff.diffFile : null, threads, malformed: parsed.malformed, warnings },
@@ -266,7 +267,7 @@ function finish(note, { summary, abandon }) {
   /** @type {string[]} */
   const warnings = [];
   const after = readNote(ctx);
-  const g = guard(catBlob(ctx, session.CPB), after);
+  const g = guard(catBlob(ctx, session.CPB), after, session.userEdits);
   const threads = g.threads.map((t) => ({ id: t.id, outcome: t.outcome }));
   if (g.problems.length) return { code: 3, out: { ok: false, path: ctx.P, threads, problems: g.problems, warnings } };
   const blob = hashNote(ctx);

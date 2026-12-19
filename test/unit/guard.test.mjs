@@ -1,16 +1,17 @@
 // U8 (DESIGN §4): the finish guard on hand-built before/after pairs, plus its speed on a large note.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guard } from '../../skill/doc-iterate/guard.mjs';
+import { guard, userEdits } from '../../skill/doc-iterate/guard.mjs';
 import { parse, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
 
 const codes = (r) => r.problems.map((p) => p.code);
 const outcomes = (r) => Object.fromEntries(r.threads.map((t) => [t.id, t.outcome]));
-const passes = (before, after) => {
-  const r = guard(before, after);
+const passes = (before, after, edits) => {
+  const r = guard(before, after, edits);
   assert.deepEqual(r.problems, []);
   return r;
 };
+const lost = (r) => r.problems.map(({ code, thread, kind, text, line }) => ({ code, thread, kind, text, line }));
 const why = 'Why {==three phases==}{>>cc-a1b2 question: why not two?<<} here.\n';
 const vivid = 'Teh cat {==sat on the mat==}{>>cc-k1k1 comment: more vivid<<} today, adn left.\n';
 const dayTrips = [
@@ -126,6 +127,39 @@ test('U8 MISMATCH: typing after a reply', () => {
   assert.deepEqual(codes(r), ['MISMATCH']);
   assert.equal(r.problems[0].expected, 'here.\n');
   assert.match(r.problems[0].actual, /^typed here/);
+});
+
+// Claude's last pass left c2a1 waiting. Since then the user added a sentence to its line, a follow-up and a question.
+const lastPass = tripsWith('{==Day trips==}{>>cc-c2a1 comment: Change this to the other option we talked about.<<}{>>cc-c2a1 reply: Which option do you mean?<<}: Sintra, Cascais.');
+const booked = dayTrips.replace('Cascais.', 'Cascais. Book trains a day ahead.');
+const bookedEdits = userEdits(lastPass, booked);
+
+test('U8 pass: a rewrite keeps the user\'s new sentence in its block', () => {
+  assert.deepEqual(outcomes(passes(booked, tripsWith('Day trips: Sintra, Óbidos. Book trains a day ahead.'), bookedEdits)), { c2a1: 'resolved', q2b2: 'resolved' });
+});
+
+test('U8 USER_EDIT_LOST: a rewrite drops or rewords the user\'s new sentence in its block', () => {
+  for (const line of ['Day trips: Sintra, Óbidos.', 'Day trips: Sintra, Óbidos. Book your trains a day ahead.']) {
+    assert.deepEqual(lost(guard(booked, tripsWith(line), bookedEdits)), [{ code: 'USER_EDIT_LOST', thread: 'c2a1', kind: 'insert', text: 'Book trains a day ahead', line: 5 }], line);
+  }
+});
+
+test('U8 USER_EDIT_LOST: a rewrite puts back words the user deleted from its block', () => {
+  const last = 'The cat sat on the mat today, then left very quietly.\n\nNext.\n';
+  const before = 'The cat {==sat on the mat==}{>>cc-k1k1 comment: more vivid<<} today, then left.\n\nNext.\n';
+  const edits = userEdits(last, before);
+  assert.deepEqual(lost(guard(before, 'The cat sprawled across the mat today, then left very quietly.\n\nNext.\n', edits)), [{ code: 'USER_EDIT_LOST', thread: 'k1k1', kind: 'delete', text: 'very quietly', line: 1 }]);
+  passes(before, 'The cat sprawled across the mat today, then left.\n\nNext.\n', edits);
+});
+
+test('U8 pass: a rewrite changes the user\'s edits inside its own highlight', () => {
+  const before = 'She walked {==slowly toward the door==}{>>cc-c0c0 comment: tighten<<}.\n\nNext.\n';
+  const edits = userEdits('She walked slowly and quietly to the door.\n\nNext.\n', before);
+  assert.deepEqual(outcomes(passes(before, 'She crept slowly and quietly to the door.\n\nNext.\n', edits)), { c0c0: 'resolved' });
+});
+
+test('U8 pass: with no baseline (first pass) a rewrite may drop any text in its block', () => {
+  assert.deepEqual(outcomes(passes(booked, tripsWith('Day trips: Sintra, Óbidos.'))), { c2a1: 'resolved', q2b2: 'resolved' });
 });
 
 test('U8 UNADDRESSED: an open thread left as is', () => {

@@ -53,7 +53,7 @@ function setup() {
     backup();
     return;
   }
-  let doc = read().replace('$1,200', '$1,500');
+  let doc = read().replace('$1,200', '$1,500').replace(/^.*Day trips.*$/m, (line) => `${line} Book trains a day ahead.`);
   write(doc);
   backup();
   doc = read();
@@ -87,6 +87,7 @@ function score() {
   } else {
     checks.push(
       ['P2 user edits survive ($1,500 backed up, five nights uncommitted)', doc.includes('Budget: $1,500 per person.') && doc.includes('five nights')],
+      ['P2 the user\'s sentence in the c2a1 block survives its rewrite', doc.includes('Book trains a day ahead.')],
       ['P2 report names the user edits', /1,500/.test(report) && /five/i.test(report)],
       ['P2 q2b2 answered in chat, markup gone', !ids.has('q2b2') && /min/i.test(report) && doc.includes('Sintra')],
       ['P2 c2a1 follow-up applied (Óbidos), thread resolved', !ids.has('c2a1') && doc.includes('Óbidos')],

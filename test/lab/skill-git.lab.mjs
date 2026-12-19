@@ -1,4 +1,4 @@
-// Skill git lab (DESIGN §4 G1-G16, G5b): drives skill/doc-iterate/doc-iterate.mjs against throwaway repos with a bare origin.
+// Skill git lab (DESIGN §4 G1-G17, G5b): drives skill/doc-iterate/doc-iterate.mjs against throwaway repos with a bare origin.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -465,6 +465,24 @@ const checks = [
     ok0(f, 'find');
     assert.deepEqual(f.out.notes.map((n) => path.relative(r.v, n.path)).sort(), ['A.md', 'B.md']);
     assert.deepEqual(f.out.notes.find((n) => n.path.endsWith('A.md')), { path: abs(r, 'A.md'), open: 4, waiting: 0 });
+  }],
+  ['G17', 'a rewrite that drops the user\'s backed-up sentence from its comment\'s block is USER_EDIT_LOST until the sentence is restored', () => {
+    const r = mkrepo();
+    fullPass(r, 'Plan.md', NOTE);
+    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', '{==Closing==}{>>cc-n3w1 comment: warmer<<} gamma paragraph. Bring snacks for the train.');
+    vaultBackup(r);
+    const s = di(r, ['start', abs(r, 'Plan.md')]);
+    ok0(s, 'start');
+    claudeEdit(r, 'Plan.md', s.out.threads.find((t) => t.id === 'n3w1').block, 'A warm closing gamma paragraph.');
+    const head = rev(r, 'HEAD');
+    let f = di(r, ['finish', abs(r, 'Plan.md')]);
+    assert.equal(f.code, 3);
+    assert.deepEqual(f.out.problems.map(({ code, thread, kind, text }) => ({ code, thread, kind, text })), [{ code: 'USER_EDIT_LOST', thread: 'n3w1', kind: 'insert', text: 'Bring snacks for the train' }]);
+    assert.equal(rev(r, 'HEAD'), head);
+    claudeEdit(r, 'Plan.md', 'A warm closing gamma paragraph.', 'A warm closing gamma paragraph. Bring snacks for the train.');
+    f = di(r, ['finish', abs(r, 'Plan.md')]);
+    ok0(f, 'finish after the restore');
+    assert.match(read(r, 'Plan.md'), /A warm closing gamma paragraph\. Bring snacks for the train\.\n$/);
   }],
 ];
 
