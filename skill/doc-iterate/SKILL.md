@@ -25,20 +25,19 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
 3. **Read `userDiff`.** It is null on a first pass. It is a word diff (`[-old-]{+new+}`) of the user's edits since your last pass, with comment markup stripped. If it ends with a truncation line, Read `diffFile`. These edits are authoritative. Never revert or reword them unless a comment asks. Summarise them in at most 3 bullets for the report.
 4. **Plan every `open` thread in document order before you edit anything.** Skip `waiting` threads. Within a thread, a later user note overrides an earlier one.
    - question: work out the answer. You answer in chat, and the note only loses the markup.
-   - comment: draft the rewrite of `text` (inline anchor) or of `block` (point anchor).
+   - comment: draft the rewrite of its `block`, the raw text of the paragraph, list item or table holding the anchor (for a point anchor, the block above it plus the anchor). You may change any text in `block`. Keep the user's edits listed in `userDiff` intact.
    - research: search the vault first, then the web. Use at most 5 sources.
 5. **Run `H start "<note>" --refresh`**, then Read the note. Use the refreshed JSON from here on.
-6. **Edit the note with the Edit tool only.** Never use Write, Bash, sed or a script on the note. Do the research insertions first, because an `insertAt` string can contain another thread's markup.
-   - research: Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. Then replace `remove` with `text`. If you found nothing useful, reply instead.
-     ```
-     <indent>> [!info] Research: <topic>
-     <indent>> <findings, at most 6 lines, each starting with "<indent>> ">
-     <indent>> Sources: [Title](https://url), [[Vault note]]
-     ```
-   - question: replace `remove` with `text` exactly. `text` is empty for a point anchor, so the markup is deleted.
-   - comment, inline anchor: replace `raw` with your rewrite, in one Edit.
-   - comment, point anchor: replace `block` followed by `remove` with your rewrite of `block`, in one Edit.
-   - A comment you should not apply (it is ambiguous, conflicts with a user edit, or needs changes outside its highlight, such as "rename X everywhere"): keep the markup and append a reply right after the anchor's last note, `{>>cc-<id> reply: <encoded text><<}`, asking your question or proposing the change. Get the encoded text from `H encode '<text>'`. If the text contains a single quote, write it to a file and run `H encode --file "<file>"`.
+6. **Edit the note with the Edit tool only.** Never use Write, Bash, sed or a script on the note. Edit in this order.
+   1. research callouts first, because an `insertAt` string can contain another thread's markup. Edit with `old_string` = `insertAt` and `new_string` = `insertAt` + two newlines + the callout lines below, with no newline after the last line. If you found nothing useful, reply instead.
+      ```
+      <indent>> [!info] Research: <topic>
+      <indent>> <findings, at most 6 lines, each starting with "<indent>> ">
+      <indent>> Sources: [Title](https://url), [[Vault note]]
+      ```
+   2. comments: replace `block` with your rewritten block, in one Edit. The rewrite keeps none of that comment's markup. Every other thread's anchor inside `block` stays exactly as it is, or is resolved by its own kind in the same Edit: a question or research anchor becomes its `text`, and another comment's anchor becomes your rewrite. Comments with the same `block` share that one Edit.
+   3. questions and research anchors that no block Edit resolved: replace `remove` with `text` exactly. `text` is empty for a point anchor, so the markup is deleted.
+   - Reply instead of editing a comment only when it is ambiguous, conflicts with a user edit, or needs changes outside its `block`, such as "rename X everywhere". Keep the markup and append a reply right after the anchor's last note, `{>>cc-<id> reply: <encoded text><<}`, asking your question or proposing the change. Get the encoded text from `H encode '<text>'`. If the text contains a single quote, write it to a file and run `H encode --file "<file>"`.
    - Use `raw`, `remove`, `insertAt` and `block` exactly as given. Change no text outside them, and never touch a note you did not write except by resolving the threads `start` returned.
    - If Edit reports that the string was not found, Read the note again and re-plan that thread.
 7. **Write a summary file** in your scratchpad. Put one line per thread (`<id> <kind>: <what you did>`), then a `Q&A` section with every question and its full answer. It becomes the commit message body.
@@ -46,7 +45,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
    - Exit 0: the result is committed. Keep `checkpoint` and `commit` for the report.
    - Exit 2: report `error` and stop.
    - Exit 3: nothing was committed. Fix each entry in `problems`, then run finish again.
-     - `MISMATCH` has `line`, `expected`, `actual` and `context`: text outside every thread differs from the snapshot. If your own edit caused it, Edit the text back to `expected` and rerun. If you did not write it (the user typed during the run or added a comment), do not touch it. Run `H finish "<note>" --abandon`, then tell the user that their typing and your edits are both in the note uncommitted, and that the next /doc-iterate treats all of it as theirs.
+     - `MISMATCH` has `line`, `expected`, `actual` and `context`: text outside every thread and every resolved comment's `block` differs from the snapshot. If your own edit caused it, Edit the text back to `expected` and rerun. If you did not write it (the user typed during the run or added a comment), do not touch it. Run `H finish "<note>" --abandon`, then tell the user that their typing and your edits are both in the note uncommitted, and that the next /doc-iterate treats all of it as theirs.
      - `UNADDRESSED`: resolve that thread or reply to it.
      - `WAITING_TOUCHED`: restore that waiting thread exactly as it was.
      - `BADREPLY`: replace that reply body with the output of `H encode`.

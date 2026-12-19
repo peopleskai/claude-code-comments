@@ -97,11 +97,10 @@ function claudeResolve(r, rel, start, skip = []) {
   for (const t of open.filter((x) => x.kind === 'research')) {
     claudeEdit(r, rel, t.insertAt, `${t.insertAt}\n\n${t.indent}> [!info] Research: ${t.text || 'topic'}\n${t.indent}> Found a source.\n${t.indent}> Sources: [Example](https://example.com)`);
   }
-  for (const t of open) {
-    if (t.kind === 'comment' && t.point) claudeEdit(r, rel, (t.block ?? '') + t.remove, (t.block ?? '').replace(/wraps/, 'wraps, shorter'));
-    else if (t.kind === 'comment') claudeEdit(r, rel, t.raw, `${t.text.toUpperCase()}!`);
-    else claudeEdit(r, rel, t.remove, t.text);
+  for (const t of open.filter((x) => x.kind === 'comment')) {
+    claudeEdit(r, rel, t.block, t.point ? t.block.replace(t.remove, '').replace(/wraps/, 'wraps, shorter') : t.block.replace(t.raw, `${t.text.toUpperCase()}!`));
   }
+  for (const t of open.filter((x) => x.kind !== 'comment')) claudeEdit(r, rel, t.remove, t.text);
 }
 
 function di(r, args, env = {}) {

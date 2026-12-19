@@ -239,8 +239,8 @@ function start(note, refresh) {
     const remove = removeString(cp, t);
     /** @type {Record<string, unknown>} */
     const out = { id: t.id, kind: t.kind, status: t.status, line: t.anchor.line, point: t.anchor.point, text: t.anchor.text ?? '', notes: t.anchor.notes.map((n) => ({ kind: n.kind, body: n.body })), raw: anchorRaw(cp, t), remove };
-    const slot = pattern.slots.find((s) => s.kind === 'thread' && s.t.id === t.id);
-    if (t.kind === 'comment' && t.anchor.point && slot && cp.indexOf(remove, slot.from) > slot.from) out.block = cp.slice(slot.from, cp.indexOf(remove, slot.from));
+    const block = t.kind === 'comment' && pattern.blocks.find((b) => b.ids.includes(t.id));
+    if (block) out.block = cp.slice(block.from, block.to);
     const r = pattern.research.find((x) => x.id === t.id);
     if (r) {
       const floor = Math.max(0, ...pattern.slots.filter((s) => s.kind === 'thread' && s.to <= r.insertAt).map((s) => s.to));
