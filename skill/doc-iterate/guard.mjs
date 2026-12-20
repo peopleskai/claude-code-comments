@@ -10,8 +10,9 @@ import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, mask, par
 /** @typedef {import('./ccformat.mjs').Parsed} Parsed */
 /** @typedef {'same'|'replied'|'resolved'} Outcome */
 /**
- * @typedef {{kind: 'thread', t: Thread, from: number, to: number, raw: string, head: string, tail: string, fixed: string|null, fixedFrom: number, point: boolean, plain: boolean, block: number}} ThreadSlot
+ * @typedef {{kind: 'thread', t: Thread, from: number, to: number, raw: string, head: string, tail: string, fixed: string|null, fixedFrom: number, bound: [boolean, boolean], point: boolean, plain: boolean, block: number}} ThreadSlot
  * fixed: the exact resolved text (question, research), or null for a comment, whose resolved text is free
+ * bound: whether the resolved text must not join a word or number on its left and right: true unless it did in the checkpoint
  * plain: the anchor marks its text with "==" (Obsidian's highlight), not CriticMarkup's "{==" and "==}"
  * @typedef {{kind: 'callouts', from: number, to: number, ids: string[], block: -1}} CalloutSlot
  * @typedef {ThreadSlot|CalloutSlot} Slot
@@ -24,17 +25,24 @@ import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, mask, par
  * @typedef {{line: number, col: number, beforeLine: number, expected: string, actual: string, context: string}} Mismatch
  * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], callouts: number, spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
  * spans: where each block's text sits in the edited note. strays: a "==" left next to a resolved plain anchor's text
- * @typedef {{kind: 'insert'|'delete', from: number, to: number, text: string}} UserEdit an edit the user made since the last
- * pass, in raw checkpoint offsets. insert: the words the user added, at [from, to). delete: words the user removed from
- * somewhere in the gap [from, to] between the words left around them.
+ * @typedef {{kind: 'insert', from: number, to: number, text: string} | {kind: 'delete', from: number, to: number, text: string, left: string|null, right: string|null}} UserEdit
+ * an edit the user made since the last pass, in raw checkpoint offsets. insert: the tokens the user added, at [from, to).
+ * delete: the stripped baseline text the user removed from somewhere in the gap [from, to] between the tokens left around
+ * it, and the baseline tokens next to it.
+ * @typedef {{w: string, from: number, to: number}} Tok a word or one character of punctuation or markup
  * @typedef {{code: 'MISMATCH'|'UNADDRESSED'|'WAITING_TOUCHED'|'USER_EDIT_LOST'|'BADREPLY'|'MALFORMED'|'CONFLICT', message: string, id?: string, line?: number, thread?: string, text?: string, kind?: UserEdit['kind']} & Partial<Mismatch>} Problem
  */
 
-const TOKEN = () => /(?=\{>>cc-|\{==|==\}|<<\})/g;
-const MARKERS = () => /\{>>cc-|\{==|==\}|<<\}/g;
-const HAS_TOKEN = /\{>>cc-|\{==|==\}|<<\}/;
-/** Text ending in the start of a marker, which the text after it could complete. */
-const ENDS_IN_TOKEN_START = /(?:\{(?:>>?(?:cc?)?|=)?|==?|<<?)$/;
+/** CriticMarkup delimiters, ours and the user's. Free text holds none, and those in a block's text stay verbatim. */
+const DELIMS = ['{>>', '<<}', '{==', '==}', '{++', '++}', '{--', '--}', '{~~', '~>', '~~}'];
+const reEscape = (/** @type {string} */ s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+const ANY_DELIM = DELIMS.map(reEscape).join('|');
+const DELIM_AT = () => new RegExp(`(?=${ANY_DELIM})`, 'g');
+const HAS_DELIM = new RegExp(ANY_DELIM);
+/** What stays verbatim in a block's text: a whole {>> note <<} (the user's own, or a broken cc note), or a lone delimiter. */
+const MARKERS = () => new RegExp(`\\{>>(?:(?!<<\\})[^\\n])*<<\\}|${ANY_DELIM}`, 'g');
+/** Text ending in the start of a delimiter, which the text after it could complete. */
+const ENDS_IN_DELIM_START = new RegExp(`(?:${[...new Set(DELIMS.flatMap((d) => [...d].slice(1).map((_, i) => d.slice(0, i + 1))))].map(reEscape).join('|')})$`);
 const CALLOUT_HEAD = /\n\n[ \t]*> \[!info\] Research: [^\n]*/y;
 const CALLOUT_LINE = /\n[ \t]*>(?: [^\n]*)?/y;
 const CONFLICT = /^(?:<{7}|>{7})(?: |$)/m;
@@ -43,12 +51,28 @@ const STRAYS = [['==', '=='], ['==', ''], ['', '==']];
 /** Shortest prefix of an expected text that diagnose reports when the text could sit anywhere in a free range. */
 const MIN_FOUND = 4;
 const WORD = () => /[\p{L}\p{M}\p{N}_]+/gu;
-/** From the first word character to the last. */
-const WORDS = /[\p{L}\p{M}\p{N}_](?:[\s\S]*[\p{L}\p{M}\p{N}_])?/u;
-/** Shortest deleted text, in non-space characters, that USER_EDIT_LOST checks: shorter words come back by chance. */
-const MIN_DELETED = 4;
-/** Most word edits userEdits resolves; past it the changed middle of the note counts as one replacement. */
+const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
+/** A word, or one character of punctuation or markup: the unit USER_EDIT_LOST compares. */
+const TOKEN = () => /[\p{L}\p{M}\p{N}_]+|[^\s\p{L}\p{M}\p{N}_]/gu;
+/**
+ * Fewest non-space characters a run of tokens needs for USER_EDIT_LOST to look for it anywhere in a block. A shorter run, a
+ * common short word such as "not" or "the" or markup such as "**", counts only next to a token that was its neighbour, so
+ * the same word elsewhere in a rewrite is no false positive.
+ */
+const MIN_SOLID = 4;
+/** Most token edits commonPairs resolves; past it the changed middle of the note counts as one replacement. */
 const MAX_EDITS = 2000;
+
+/**
+ * True when s[i - 1] and s[i] belong to one word, or to one number such as "30.50" or "1,000".
+ * @param {string} s @param {number} i
+ */
+function joined(s, i) {
+  if (i <= 0 || i >= s.length) return false;
+  if (WORD_CHAR.test(s[i - 1]) && WORD_CHAR.test(s[i])) return true;
+  const digit = (/** @type {number} */ k) => k >= 0 && k < s.length && s[k] >= '0' && s[k] <= '9';
+  return (/[.,]/.test(s[i - 1]) && digit(i - 2) && digit(i)) || (/[.,]/.test(s[i]) && digit(i - 1) && digit(i + 1));
+}
 
 /** @param {string} doc */
 function lineIndex(doc) {
@@ -79,13 +103,55 @@ function lowerBound(xs, v) {
 const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x - y) : a);
 
 /**
+ * parse(doc) without the threads whose marker "{>>cc-<id> " also stands outside their own anchor: a copy-pasted anchor, or
+ * a broken note with the same id. Neither copy can be resolved on its own, so each such thread goes to malformed instead.
+ * @param {string} doc @returns {Parsed}
+ */
+export function parseNote(doc) {
+  const parsed = parse(doc);
+  const text = mask(doc).text;
+  const at = lineIndex(doc);
+  /** @type {import('./ccformat.mjs').Malformed[]} */
+  const dup = [];
+  const threads = parsed.threads.filter((t) => {
+    const elsewhere = occurrences(text, `{>>cc-${t.id} `).filter((o) => o < t.anchor.from || o >= t.anchor.to);
+    if (!elsewhere.length) return true;
+    dup.push({ ...at(t.anchor.from), reason: `cc-${t.id} also appears at line ${[...new Set(elsewhere.map((o) => at(o).line))].join(', ')}` });
+    return false;
+  });
+  if (!dup.length) return parsed;
+  return { threads, malformed: [...parsed.malformed, ...dup].sort((a, b) => a.line - b.line || a.col - b.col) };
+}
+
+/** Line of the first git conflict marker outside code, or 0. @param {string} doc */
+export function conflictLine(doc) {
+  const c = CONFLICT.exec(mask(doc).text);
+  return c ? lineIndex(doc)(c.index).line : 0;
+}
+
+/**
  * Splits the checkpoint text into literals, slots and comment blocks (§3.1 finish step 2).
  * @param {string} before checkpoint text, LF
- * @param {import('./ccformat.mjs').Parsed} [parsed] parse(before)
+ * @param {import('./ccformat.mjs').Parsed} [parsed] parseNote(before)
  */
-export function buildPattern(before, parsed = parse(before)) {
+export function buildPattern(before, parsed = parseNote(before)) {
   const { ranges } = mask(before);
   const lineStart = (/** @type {number} */ o) => before.lastIndexOf('\n', o - 1) + 1;
+  // The plugin puts a point anchor after the first block that a blank line follows, so the commented text can sit in
+  // an earlier block of the same run ("# Data" right above a table). The comment owns that whole run.
+  const groupStart = (/** @type {number} */ o) => {
+    let s = blockStart(before, o, ranges);
+    while (s > 0 && before.slice(lineStart(s - 1), s - 1).trim()) {
+      const p = blockStart(before, s - 1, ranges);
+      if (p >= s) break;
+      s = p;
+    }
+    return s;
+  };
+  const stripped = strip(before);
+  /** The text a reader sees, and the offset in it of each raw offset that it keeps (-1 for markup). */
+  const reader = { text: stripped.text, at: new Int32Array(before.length + 1).fill(-1) };
+  stripped.map.forEach((raw, k) => { reader.at[raw] = k; });
 
   /** @type {ThreadSlot[]} */
   const threadSlots = [];
@@ -106,10 +172,15 @@ export function buildPattern(before, parsed = parse(before)) {
     }
     if (t.kind === 'comment') {
       if (!a.point) regions.push({ from: blockStart(before, a.from, ranges), to: blockEnd(before, a.from, ranges), ids: [t.id] });
-      else regions.push({ from: blockAbove < 0 ? rm.from : blockStart(before, blockAbove, ranges), to: rm.to, ids: [t.id] });
+      else regions.push({ from: blockAbove < 0 ? rm.from : groupStart(blockAbove), to: rm.to, ids: [t.id] });
     }
     const fixed = t.kind === 'comment' ? null : a.point ? '' : /** @type {string} */ (a.text);
-    threadSlots.push({ kind: 'thread', t, from: rm.from, to: rm.to, raw: before.slice(rm.from, rm.to), head: before.slice(rm.from, a.to), tail: before.slice(a.to, rm.to), fixed, fixedFrom: a.point ? rm.from : a.textFrom, point: a.point, plain: !a.point && before[a.from] === '=', block: -1 });
+    // The resolved text must stay whole tokens where the reader saw whole tokens: at an edge where the stripped
+    // checkpoint already joined it to a neighbour ("un" + "safe", or the next anchor's text), anything may join it.
+    const i = fixed ? reader.at[a.textFrom] : -1;
+    /** @type {[boolean, boolean]} */
+    const bound = i >= 0 ? [!joined(reader.text, i), !joined(reader.text, i + /** @type {string} */ (fixed).length)] : [false, false];
+    threadSlots.push({ kind: 'thread', t, from: rm.from, to: rm.to, raw: before.slice(rm.from, rm.to), head: before.slice(rm.from, a.to), tail: before.slice(a.to, rm.to), fixed, fixedFrom: a.point ? rm.from : a.textFrom, bound, point: a.point, plain: !a.point && before[a.from] === '=', block: -1 });
   }
 
   // A region edge inside another thread's slot moves out to that slot's edge, and overlapping regions merge into one block.
@@ -145,8 +216,8 @@ export function buildPattern(before, parsed = parse(before)) {
   /** @type {Part[]} */
   const parts = [];
   const isPoint = (/** @type {Part|undefined} */ x) => x?.kind === 'thread' && x.point;
-  /** A literal piece inside one block or outside all. Markers in a block's text (the user's own CriticMarkup, or markup
-   * quoted in code) stay verbatim, and only the text between them is free. @param {number} from @param {number} to */
+  /** A literal piece inside one block or outside all. CriticMarkup in a block's text (the user's own delimiters and
+   * {>> notes <<}, or markup quoted in code) stays verbatim, and only the text between it is free. @param {number} from @param {number} to */
   const piece = (from, to) => {
     const block = blockAt(from, to), text = before.slice(from, to);
     let q = 0;
@@ -210,14 +281,14 @@ function endsInNewline(doc, p, q) {
 
 /**
  * Walks the parts in order (§3.1 step 3). A verbatim literal must appear as is; free text (a resolved comment, or literal
- * text in a block with a resolved comment) runs to where the next part can begin, and never past a marker.
+ * text in a block with a resolved comment) runs to where the next part can begin, and never past a CriticMarkup delimiter.
  * Failed (part, position) states are memoized, so a mismatch costs at most one visit per state.
  * @param {string} before @param {Part[]} parts @param {Block[]} blocks @param {string} after
  * @returns {MatchResult}
  */
 function matchAfter(before, parts, blocks, after) {
   const N = after.length;
-  // A thread's marker "{>>cc-<id> " stands only in its own anchor: note bodies encode ">", and free text holds no marker.
+  // A thread's marker "{>>cc-<id> " stands only in its own anchor: note bodies encode ">", and free text holds no "{>>".
   // So a thread is resolved exactly when its marker is gone, and a block is free exactly when one of its comments is.
   // A marker quoted verbatim elsewhere (say in a code span) only makes this stricter.
   const gone = new Set(parts.flatMap((e) => (e.kind === 'thread' && !after.includes(`{>>cc-${e.t.id} `) ? [e.t.id] : [])));
@@ -226,9 +297,11 @@ function matchAfter(before, parts, blocks, after) {
   // In a free block, a resolved question or research anchor that more free text of its block follows can take its leftmost
   // occurrence: if it fits further right, the free text after it can absorb the difference. This keeps a block full of
   // anchors on a common word linear instead of trying every occurrence.
-  const leftmost = parts.map((e, k) => e.kind === 'thread' && gone.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_TOKEN.test(e.fixed) && !ENDS_IN_TOKEN_START.test(e.fixed));
-  const tokens = [...after.matchAll(TOKEN())].map((m) => /** @type {number} */ (m.index));
-  const nextToken = (/** @type {number} */ p) => { const k = lowerBound(tokens, p); return k < tokens.length ? tokens[k] : N; };
+  const leftmost = parts.map((e, k) => e.kind === 'thread' && gone.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_DELIM.test(e.fixed) && !ENDS_IN_DELIM_START.test(e.fixed));
+  const delims = [...after.matchAll(DELIM_AT())].map((m) => /** @type {number} */ (m.index));
+  const nextDelim = (/** @type {number} */ p) => { const k = lowerBound(delims, p); return k < delims.length ? delims[k] : N; };
+  /** A resolved question's or research anchor's text at q, as whole tokens where the checkpoint had them. @param {ThreadSlot} e @param {number} q */
+  const bounded = (e, q) => !(e.bound[0] && joined(after, q)) && !(e.bound[1] && joined(after, q + /** @type {string} */ (e.fixed).length));
   /** @type {Map<string, number[]>} */
   const occ = new Map();
   const occIn = (/** @type {string} */ s, /** @type {number} */ lo, /** @type {number} */ hi) => {
@@ -250,7 +323,7 @@ function matchAfter(before, parts, blocks, after) {
     if (e.kind === 'callouts') return merge(starts(j + 1, lo, hi), occIn('\n\n', lo, hi));
     if (!gone.has(e.t.id)) return occIn(e.head, lo, hi);
     if (e.fixed === null) return [lo];
-    return e.fixed ? occIn(e.fixed, lo, hi) : starts(j + 1, lo, hi);
+    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(e, q)) : starts(j + 1, lo, hi);
   };
 
   /** @param {number} p */
@@ -259,7 +332,7 @@ function matchAfter(before, parts, blocks, after) {
     const step = (/** @type {RegExp} */ re, /** @type {number} */ q) => {
       re.lastIndex = q;
       const m = re.exec(after);
-      return m && !HAS_TOKEN.test(m[0]) ? re.lastIndex : -1;
+      return m && !HAS_DELIM.test(m[0]) ? re.lastIndex : -1;
     };
     for (let q = step(CALLOUT_HEAD, p); q >= 0; q = step(CALLOUT_HEAD, q)) {
       out.push(q);
@@ -276,13 +349,14 @@ function matchAfter(before, parts, blocks, after) {
   const choice = [];
   /** @type {number[]} where each part of the match begins */
   const start = [];
-  /** Ends of free text from p: where part j+1 can begin before the next marker. @param {number} j @param {number} p */
+  /** Ends of free text from p: where part j+1 can begin before the next delimiter. @param {number} j @param {number} p */
   const freeEnds = (j, p) => {
-    const hi = nextToken(p);
-    let qs;
+    const hi = nextDelim(p);
+    /** @type {number[]} */
+    let qs = [];
     if (leftmost[j + 1] && parts[j + 1].block === parts[j].block) {
-      const q = after.indexOf(/** @type {string} */ (/** @type {ThreadSlot} */ (parts[j + 1]).fixed), p);
-      qs = q >= 0 && q <= hi ? [q] : [];
+      const e = /** @type {ThreadSlot} */ (parts[j + 1]), fixed = /** @type {string} */ (e.fixed);
+      for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(e, q)) { qs = [q]; break; }
     } else qs = starts(j + 1, p, hi);
     if (!qs.length) misses.push({ j: j + 1, lo: p, hi });
     return qs;
@@ -306,7 +380,7 @@ function matchAfter(before, parts, blocks, after) {
       for (const q of calloutEnds(p)) moves.push({ q });
     } else if (gone.has(e.t.id)) {
       if (e.fixed !== null) {
-        if (after.startsWith(e.fixed, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
+        if (after.startsWith(e.fixed, p) && bounded(e, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
         // A plain anchor's "==" left next to its text, where no free text can absorb it: the match goes on, and guard
         // reports it as MALFORMED instead of a MISMATCH that would ask for the anchor back.
         if (e.plain) {
@@ -510,15 +584,39 @@ function slide(w, kept, a, b) {
 }
 
 /**
- * The user's edits since the last pass (§3.1 start step 4): a word diff of the stripped baseline and checkpoint, mapped to
- * raw checkpoint offsets. A pure insertion or deletion that could shift over equal words keeps only the words every such
- * shift changes. A deletion counts only when it has MIN_DELETED non-space characters.
+ * Dice similarity of two notes' words with comment markup stripped: 2 * |longest common subsequence| / (|a| + |b|), in [0, 1].
+ * Returns 0 early when a bag-of-words bound already shows it is under floor.
+ * @param {string} a @param {string} b @param {number} [floor]
+ */
+export function similarity(a, b, floor = 0) {
+  const wa = [...strip(a).text.matchAll(WORD())].map((m) => m[0]), wb = [...strip(b).text.matchAll(WORD())].map((m) => m[0]);
+  if (!wa.length || !wb.length) return 0;
+  const bag = new Map();
+  for (const w of wa) bag.set(w, (bag.get(w) ?? 0) + 1);
+  let shared = 0;
+  for (const w of wb) { const n = bag.get(w); if (n) { bag.set(w, n - 1); shared++; } }
+  if ((2 * shared) / (wa.length + wb.length) < floor) return 0;
+  return (2 * commonPairs(wa, wb).length) / (wa.length + wb.length);
+}
+
+/** Tokens of a text, at offsets into it. @param {string} t @returns {Tok[]} */
+const tokensOf = (t) => [...t.matchAll(TOKEN())].map((m) => ({ w: m[0], from: /** @type {number} */ (m.index), to: /** @type {number} */ (m.index) + m[0].length }));
+
+/** Tokens of the text a reader sees, comment markup stripped, at raw offsets of doc. @param {string} doc @returns {Tok[]} */
+function readerTokens(doc) {
+  const s = strip(doc);
+  return tokensOf(s.text).map((t) => ({ w: t.w, from: s.map[t.from], to: s.map[t.to - 1] + 1 }));
+}
+
+/**
+ * The user's edits since the last pass (§3.1 start step 4): a token diff of the stripped baseline and checkpoint, mapped to
+ * raw checkpoint offsets. A token is a word or one character of punctuation or markup, so "**" or "[[" counts. A pure
+ * insertion or deletion that could shift over equal tokens keeps only the tokens every such shift changes.
  * @param {string} base baseline text, LF @param {string} cp checkpoint text, LF @returns {UserEdit[]}
  */
 export function userEdits(base, cp) {
   const s = strip(cp), old = strip(base).text;
-  const words = (/** @type {string} */ t) => [...t.matchAll(WORD())].map((m) => ({ w: m[0], from: /** @type {number} */ (m.index), to: /** @type {number} */ (m.index) + m[0].length }));
-  const A = words(old), B = words(s.text);
+  const A = tokensOf(old), B = tokensOf(s.text);
   const a = A.map((x) => x.w), b = B.map((x) => x.w);
   const pairs = commonPairs(a, b);
   const toB = new Int32Array(A.length + 1).fill(-1), keptA = new Uint8Array(A.length), keptB = new Uint8Array(B.length);
@@ -526,7 +624,7 @@ export function userEdits(base, cp) {
   toB[A.length] = B.length;
   const rawFrom = (/** @type {number} */ j) => (j < B.length ? s.map[B[j].from] : cp.length);
   const rawTo = (/** @type {number} */ j) => (j >= 0 ? s.map[B[j].to - 1] + 1 : 0);
-  /** The checkpoint word kept for the nearest kept baseline word from i on, stepping by dir. */
+  /** The checkpoint token kept for the nearest kept baseline token from i on, stepping by dir. */
   const near = (/** @type {number} */ i, /** @type {number} */ dir) => { while (i >= 0 && i < A.length && !keptA[i]) i += dir; return i < 0 ? -1 : toB[i]; };
   /** @type {UserEdit[]} */
   const out = [];
@@ -542,8 +640,8 @@ export function userEdits(base, cp) {
     }
     if (da < db) {
       const [L, R] = ia < ib ? [0, 0] : slide(a, keptA, da, db);
-      const text = da + R < db - L ? old.slice(A[da + R].from, A[db - L - 1].to) : '';
-      if (text.replace(/\s/g, '').length >= MIN_DELETED) out.push({ kind: 'delete', from: rawTo(near(da - L - 1, -1)), to: rawFrom(near(db + R, 1)), text });
+      const i = da + R, j = db - L;
+      if (i < j) out.push({ kind: 'delete', from: rawTo(near(da - L - 1, -1)), to: rawFrom(near(db + R, 1)), text: old.slice(A[i].from, A[j - 1].to), left: a[i - 1] ?? null, right: a[j] ?? null });
     }
     pa = qa;
     pb = qb;
@@ -552,35 +650,131 @@ export function userEdits(base, cp) {
 }
 
 /**
- * USER_EDIT_LOST (§3.1 finish step 4). In the block of a resolved comment, the words the user added since the last pass
- * must survive verbatim, and words the user deleted there must not come back. Text in a thread's own highlight is the
- * comment's to change, so an insertion that overlaps an anchor, or a deletion from inside a highlight, is exempt.
+ * Where a run of tokens stands in toks. A run shorter than MIN_SOLID counts only next to one of its old neighbours.
+ * @param {Tok[]} toks @param {string[]} run @param {string|null} left @param {string|null} right @returns {number[]} indexes into toks
+ */
+function findRun(toks, run, left, right) {
+  const weak = run.join('').length < MIN_SOLID && (left !== null || right !== null);
+  const out = [];
+  for (let k = 0; k + run.length <= toks.length; k++) {
+    if (!run.every((w, i) => toks[k + i].w === w)) continue;
+    if (weak && !(left !== null && toks[k - 1]?.w === left) && !(right !== null && toks[k + run.length]?.w === right)) continue;
+    out.push(k);
+  }
+  return out;
+}
+
+/**
+ * A deletion cut into pieces at sentence ends and line breaks, each trimmed of edge punctuation, with its neighbours.
+ * @param {Extract<UserEdit, {kind: 'delete'}>} e @returns {{run: string[], text: string, left: string|null, right: string|null}[]}
+ */
+function deletedPieces(e) {
+  const toks = tokensOf(e.text);
+  /** @type {Tok[][]} */
+  const groups = [[]];
+  toks.forEach((t, k) => {
+    if (k && e.text.slice(toks[k - 1].to, t.from).includes('\n') && groups[groups.length - 1].length) groups.push([]);
+    groups[groups.length - 1].push(t);
+    if (/^[.!?]$/.test(t.w)) groups.push([]);
+  });
+  const edge = (/** @type {Tok} */ t) => /^[.!?,;:]$/.test(t.w);
+  const seq = [e.left, ...toks.map((t) => t.w), e.right];
+  const out = [];
+  let k = 0;
+  for (const g of groups) {
+    let i = 0, j = g.length;
+    if (g.some((t) => !edge(t))) { while (edge(g[i])) i++; while (edge(g[j - 1])) j--; }
+    if (i < j) out.push({ run: g.slice(i, j).map((t) => t.w), text: e.text.slice(g[i].from, g[j - 1].to), left: seq[k + i], right: seq[k + j + 1] });
+    k += g.length;
+  }
+  return out;
+}
+
+/**
+ * USER_EDIT_LOST (§3.1 finish step 4). In the block of a resolved comment, the tokens the user added since the last pass
+ * must survive, and tokens the user deleted there must not come back. Both are compared as whole token runs, never as
+ * substrings. Text in a thread's own highlight is the comment's to change: an insertion splits around highlights and only
+ * its tokens inside one are exempt, and a deletion whose gap lies inside a highlight is exempt. Each deleted sentence
+ * counts on its own, so a rewrite that puts back part of a deletion is caught.
  * @param {string} before @param {string} after @param {{slots: Slot[], blocks: Block[]}} pattern
  * @param {Record<string, Outcome>} outcomes @param {[number, number][]} spans @param {UserEdit[]} edits
  * @returns {Problem[]}
  */
 function lostEdits(before, after, { slots, blocks }, outcomes, spans, edits) {
-  const anchors = /** @type {ThreadSlot[]} */ (slots.filter((s) => s.kind === 'thread'));
-  const own = (/** @type {UserEdit} */ e) => anchors.some((s) => (e.kind === 'insert' ? e.from < s.to && s.from < e.to : !s.point && s.fixedFrom <= e.from && e.to <= s.t.anchor.textTo));
-  const checked = edits.filter((e) => !own(e));
+  if (!edits.length) return [];
+  const anchors = /** @type {ThreadSlot[]} */ (slots.filter((s) => s.kind === 'thread' && !s.point));
+  const inHighlight = (/** @type {number} */ o) => anchors.some((s) => s.t.anchor.textFrom <= o && o < s.t.anchor.textTo);
+  const ownDelete = (/** @type {UserEdit} */ e) => anchors.some((s) => s.t.anchor.textFrom <= e.from && e.to <= s.t.anchor.textTo);
+  // Tokens of the stripped text: a reply that quotes the user's words neither keeps nor restores them.
+  const tb = readerTokens(before), ta = readerTokens(after);
   const line = lineIndex(after);
-  // Note bodies don't count: a reply that quotes the user's words neither keeps nor restores them.
-  const prose = (/** @type {string} */ t) => t.replace(NOTE(), '');
   /** @type {Problem[]} */
   const out = [];
   blocks.forEach((b, i) => {
     const thread = b.ids.find((id) => outcomes[id] === 'resolved');
     if (!thread) return;
     const [p, q] = spans[i];
-    const now = prose(after.slice(p, q)), was = prose(before.slice(b.from, b.to));
-    for (const e of checked) {
+    const inBlock = (/** @type {Tok} */ t) => b.from <= t.from && t.from < b.to;
+    const was = tb.filter(inBlock), now = ta.filter((t) => p <= t.from && t.from < q);
+    for (const e of edits) {
       if (e.kind === 'insert') {
-        const text = WORDS.exec(before.slice(Math.max(e.from, b.from), Math.min(e.to, b.to)))?.[0];
-        if (text && !now.includes(text)) out.push({ code: 'USER_EDIT_LOST', thread, kind: e.kind, text, line: line(p).line, message: `the user added ${JSON.stringify(text)} to the block of cc-${thread} since your last pass, and your rewrite dropped or changed it` });
-      } else if (e.from <= b.to && b.from <= e.to && !was.includes(e.text) && now.includes(e.text)) {
-        out.push({ code: 'USER_EDIT_LOST', thread, kind: e.kind, text: e.text, line: line(p + Math.max(0, after.slice(p, q).indexOf(e.text))).line, message: `the user deleted ${JSON.stringify(e.text)} from the block of cc-${thread} since your last pass, and your rewrite put it back` });
+        const mine = tb.flatMap((t, k) => (e.from <= t.from && t.from < e.to && inBlock(t) && !inHighlight(t.from) ? [k] : []));
+        for (let x = 0; x < mine.length; ) {
+          let y = x + 1;
+          while (y < mine.length && mine[y] === mine[y - 1] + 1) y++;
+          const first = mine[x], last = mine[y - 1];
+          const side = (/** @type {number} */ k) => (k >= 0 && k < tb.length && inBlock(tb[k]) ? tb[k].w : null);
+          if (!findRun(now, tb.slice(first, last + 1).map((t) => t.w), side(first - 1), side(last + 1)).length) {
+            const text = before.slice(tb[first].from, tb[last].to);
+            out.push({ code: 'USER_EDIT_LOST', thread, kind: e.kind, text, line: line(p).line, message: `the user added ${JSON.stringify(text)} to the block of cc-${thread} since your last pass, and your rewrite dropped or changed it` });
+          }
+          x = y;
+        }
+      } else if (e.from <= b.to && b.from <= e.to && !ownDelete(e)) {
+        for (const piece of deletedPieces(e)) {
+          const back = findRun(now, piece.run, piece.left, piece.right);
+          if (back.length <= findRun(was, piece.run, piece.left, piece.right).length) continue;
+          out.push({ code: 'USER_EDIT_LOST', thread, kind: e.kind, text: piece.text, line: line(now[back[0]].from).line, message: `the user deleted ${JSON.stringify(piece.text)} from the block of cc-${thread} since your last pass, and your rewrite put it back` });
+        }
       }
     }
+  });
+  return out;
+}
+
+/** Number of Markdown blocks (paragraphs, list items, headings, fences, tables) in a text, by ccformat's block rules. @param {string} text */
+function blockCount(text) {
+  const { ranges } = mask(text);
+  let n = 0;
+  for (let o = 0; o < text.length; ) {
+    const e = text.indexOf('\n', o), le = e < 0 ? text.length : e;
+    if (text.slice(o, le).trim()) { n++; o = blockEnd(text, o, ranges) + 1; } else o = le + 1;
+  }
+  return n;
+}
+
+/**
+ * MISMATCH for a resolved comment's block that now holds more Markdown blocks than its checkpoint text (§3.1 finish
+ * step 4). A rewrite keeps its block's shape, so a paragraph, list item or heading the user typed next to the block during
+ * the run can't be absorbed into its free text and committed as Claude's.
+ * @param {string} before @param {string} after @param {Block[]} blocks @param {{outcomes: Record<string, Outcome>, spans: [number, number][]}} match
+ * @returns {Problem[]}
+ */
+function addedBlocks(before, after, blocks, { outcomes, spans }) {
+  const at = lineIndex(after);
+  /** @type {Problem[]} */
+  const out = [];
+  blocks.forEach((b, i) => {
+    const id = b.ids.find((x) => outcomes[x] === 'resolved');
+    if (!id) return;
+    const [p, q] = spans[i];
+    const was = blockCount(before.slice(b.from, b.to)), now = blockCount(after.slice(p, q));
+    if (now <= was) return;
+    const { line, col } = at(p), last = at(q).line;
+    out.push({
+      code: 'MISMATCH', line, col, beforeLine: lineIndex(before)(b.from).line, expected: before.slice(b.from, b.from + 60), actual: after.slice(p, p + 60), context: after.slice(Math.max(0, p - 30), p),
+      message: `lines ${line}-${last}: the block of cc-${id} now holds ${now} paragraphs, list items or headings where the checkpoint had ${was}. A rewrite keeps its block's shape, so either your rewrite added one or the user typed one next to the block`,
+    });
   });
   return out;
 }
@@ -592,12 +786,12 @@ function lostEdits(before, after, { slots, blocks }, outcomes, spans, edits) {
  * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[], callouts: number}}
  */
 export function guard(before, after, edits = []) {
-  const parsed = parse(before), parsedAfter = parse(after);
+  const parsed = parseNote(before), parsedAfter = parseNote(after);
   const userBefore = userText(before, parsed), userAfter = userText(after, parsedAfter);
   /** @type {Problem[]} */
   const problems = [];
-  const c = CONFLICT.exec(after);
-  if (c) problems.push({ code: 'CONFLICT', line: lineIndex(after)(c.index).line, message: 'conflict markers in the note' });
+  const c = conflictLine(after);
+  if (c) problems.push({ code: 'CONFLICT', line: c, message: 'conflict markers in the note' });
   const seen = new Map();
   for (const m of malformedMarkup(before, parsed, userBefore)) seen.set(m.key, (seen.get(m.key) ?? 0) + 1);
   for (const m of malformedMarkup(after, parsedAfter, userAfter)) {
@@ -613,6 +807,8 @@ export function guard(before, after, edits = []) {
     if (!problems.length) problems.push({ code: 'MISMATCH', ...m, message: `line ${m.line}: expected ${JSON.stringify(m.expected)} but found ${JSON.stringify(m.actual)} after ${JSON.stringify(m.context)}` });
     return { threads, problems, callouts: 0 };
   }
+  const shape = addedBlocks(before, after, pattern.blocks, r);
+  if (shape.length) return { threads, problems: problems.length ? problems : shape, callouts: r.callouts };
   for (const t of threads) {
     if (t.status === 'open' && t.outcome === 'same') problems.push({ code: 'UNADDRESSED', id: t.id, message: `cc-${t.id} (${t.kind}) is still open` });
     if (t.status === 'waiting' && t.outcome !== 'same') problems.push({ code: 'WAITING_TOUCHED', id: t.id, message: `cc-${t.id} waits on the user but was ${t.outcome}` });

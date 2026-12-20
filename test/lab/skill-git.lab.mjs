@@ -184,7 +184,7 @@ const checks = [
     claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s, 'start');
-    assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md' });
+    assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md', by: 'history' });
     for (const w of ['ALPHA-ONE', 'BETA-TWO', 'GAMMA-THREE']) assert.match(s.out.userDiff, new RegExp(`\\{\\+[^}]*${w}[^}]*\\+\\}`), w);
     assert.doesNotMatch(s.out.userDiff, /cc-/);
     assert.equal(fs.readFileSync(s.out.diffFile, 'utf8'), s.out.userDiff);
@@ -204,7 +204,7 @@ const checks = [
     claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s2 = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s2, 'second start');
-    assert.deepEqual(s2.out.baseline, { commit: f.out.commit, blob: f.out.blob, path: 'Plan.md' });
+    assert.deepEqual(s2.out.baseline, { commit: f.out.commit, blob: f.out.blob, path: 'Plan.md', by: 'history' });
   }],
   ['G5', 'rename plus edit in one backup: the baseline is still found and "Renamed from" is shown', () => {
     const r = mkrepo();
@@ -217,7 +217,7 @@ const checks = [
     const s = di(r, ['start', abs(r, 'Designs/Plan v2.md')]);
     ok0(s, 'start');
     assert.equal(s.out.path, 'Designs/Plan v2.md');
-    assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md' });
+    assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md', by: 'history' });
     assert.match(s.out.userDiff, /^Renamed from Plan\.md\n/);
     assert.match(s.out.userDiff, /\{\+moved\.\+\}|\{\+paragraph, moved\.\+\}/);
   }],
@@ -231,7 +231,7 @@ const checks = [
     claudeEdit(r, 'Final.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s = di(r, ['start', abs(r, 'Final.md')]);
     ok0(s, 'start Final.md');
-    assert.deepEqual(s.out.baseline, { commit: old.commit, blob: old.blob, path: 'Draft.md' });
+    assert.deepEqual(s.out.baseline, { commit: old.commit, blob: old.blob, path: 'Draft.md', by: 'history' });
     assert.match(s.out.userDiff, /^Renamed from Draft\.md\n/);
   }],
   ['G6', 'Note [d].md next to Note d.md, Café ñ.md (CRLF) and a, b.md: end to end works and other files are untouched', () => {
@@ -255,7 +255,7 @@ const checks = [
       claudeEdit(r, n, 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
       const s = di(r, ['start', abs(r, n)]);
       ok0(s, `second start ${n}`);
-      assert.deepEqual(s.out.baseline, { commit: passes[n].commit, blob: passes[n].blob, path: n }, n);
+      assert.deepEqual(s.out.baseline, { commit: passes[n].commit, blob: passes[n].blob, path: n, by: 'history' }, n);
     }
     assert.ok(read(r, names[1]).includes('\r\n'), 'the CRLF note keeps CRLF');
   }],
@@ -465,7 +465,7 @@ const checks = [
     const f = di(r, ['find']);
     ok0(f, 'find');
     assert.deepEqual(f.out.notes.map((n) => path.relative(r.v, n.path)).sort(), ['A.md', 'B.md']);
-    assert.deepEqual(f.out.notes.find((n) => n.path.endsWith('A.md')), { path: abs(r, 'A.md'), open: 4, waiting: 0 });
+    assert.deepEqual(f.out.notes.find((n) => n.path.endsWith('A.md')), { path: abs(r, 'A.md'), open: 4, waiting: 0, malformed: [] });
   }],
   ['G17', 'a rewrite that drops the user\'s backed-up sentence from its comment\'s block is USER_EDIT_LOST until the sentence is restored', () => {
     const r = mkrepo();
@@ -484,6 +484,134 @@ const checks = [
     f = di(r, ['finish', abs(r, 'Plan.md')]);
     ok0(f, 'finish after the restore');
     assert.match(read(r, 'Plan.md'), /A warm closing gamma paragraph\. Bring snacks for the train\.\n$/);
+  }],
+  ['G18', 'no history links the note to its last pass (rename not backed up yet, rename plus a new comment in one backup, delete then restore): the baseline is found by content and USER_EDIT_LOST still holds', () => {
+    const TRIP = 'Intro line one.\n\nDay trips: Sintra, ==Cascais=={>>cc-k7f3 comment: swap for Obidos<<}.\n\nClosing line.\n';
+    const moves = {
+      'rename not backed up': (r) => { fs.renameSync(abs(r, 'Trip.md'), abs(r, 'Lisbon trip.md')); return 'Lisbon trip.md'; },
+      'rename and comment in one backup': (r) => { fs.renameSync(abs(r, 'Trip.md'), abs(r, 'Lisbon trip.md')); return 'Lisbon trip.md'; },
+      'delete then restore': (r) => { const keep = read(r, 'Trip.md'); fs.rmSync(abs(r, 'Trip.md')); vaultBackup(r); write(r, 'Trip.md', keep); vaultBackup(r); return 'Trip.md'; },
+    };
+    for (const [name, move] of Object.entries(moves)) {
+      const r = mkrepo();
+      write(r, 'Trip.md', TRIP);
+      vaultBackup(r);
+      const first = fullPass(r, 'Trip.md');
+      claudeEdit(r, 'Trip.md', 'CASCAIS!.', 'CASCAIS!. Book trains a day ahead.');
+      vaultBackup(r);
+      const rel = move(r);
+      claudeEdit(r, rel, 'Day trips', '==Day trips=={>>cc-m3n4 comment: add Evora<<}');
+      if (name === 'rename and comment in one backup') vaultBackup(r);
+      const s = di(r, ['start', abs(r, rel)]);
+      ok0(s, `${name}: start`);
+      assert.deepEqual(s.out.baseline, { commit: first.commit, blob: first.blob, path: 'Trip.md', by: 'content' }, name);
+      assert.match(s.out.userDiff, /^Baseline found by content: Trip\.md\n/, name);
+      assert.match(s.out.userDiff, /\{\+Book trains a day ahead\.\+\}/, name);
+      claudeEdit(r, rel, s.out.threads[0].block, 'Day trips: Sintra, CASCAIS!, Evora.');
+      const f = di(r, ['finish', abs(r, rel)]);
+      assert.deepEqual(f.out.problems?.map((p) => `${p.code} ${p.text}`), ['USER_EDIT_LOST Book trains a day ahead'], name);
+    }
+    const r = mkrepo();
+    fullPass(r, 'Trip.md', TRIP);
+    write(r, 'Unrelated.md', 'Grocery list: eggs, ==milk=={>>cc-u1u1 question: which kind?<<}, bread.\n');
+    const s = di(r, ['start', abs(r, 'Unrelated.md')]);
+    ok0(s, 'start an unrelated note');
+    assert.equal(s.out.baseline, null);
+    write(r, 'Copy of Trip.md', TRIP);
+    const copy = di(r, ['start', abs(r, 'Copy of Trip.md')]);
+    ok0(copy, 'start a copy while Trip.md still exists');
+    assert.equal(copy.out.baseline, null, 'a pass on a note that still exists is not a copy\'s baseline');
+  }],
+  ['G19', 'a case-only rename on a case-insensitive vault: start and finish keep the path the index holds, so HEAD never gets a second path', () => {
+    const r = mkrepo();
+    if (git(r.v, ['config', '--bool', 'core.ignorecase'], { ok: [0, 1] }) !== 'true') return;
+    const first = fullPass(r, 'trip.md', 'Day trips: Sintra, ==Cascais=={>>cc-k7f3 comment: swap for Obidos<<}.\n');
+    fs.renameSync(abs(r, 'trip.md'), abs(r, 'Trip.md'));
+    claudeEdit(r, 'Trip.md', 'Day trips', '==Day trips=={>>cc-m3n4 comment: add Evora<<}');
+    vaultBackup(r);
+    const s = di(r, ['start', abs(r, 'Trip.md')]);
+    ok0(s, 'start');
+    assert.equal(s.out.path, 'trip.md');
+    assert.deepEqual(s.out.baseline, { commit: first.commit, blob: first.blob, path: 'trip.md', by: 'history' });
+    claudeResolve(r, 'Trip.md', s.out);
+    ok0(di(r, ['finish', abs(r, 'Trip.md')]), 'finish');
+    assert.deepEqual(git(r.v, ['ls-tree', '--name-only', 'HEAD']).split('\n').filter((n) => /trip/i.test(n)), ['trip.md']);
+  }],
+  ['G20', 'malformed comments and duplicated ids are listed with their lines by find and start; the other threads still resolve and finish keeps both copies', () => {
+    const r = mkrepo();
+    write(r, 'Split.md', 'Why ==three phases=={>>cc-a1b2 question: why not\ntwo?<<} here.\n');
+    const dup = 'First ==alpha=={>>cc-aaaa question: what is alpha?<<} here.\n\nCopy of it: ==alpha=={>>cc-aaaa question: what is alpha?<<} here.\n\nWhy ==beta=={>>cc-bbbb question: why?<<} now.\n';
+    write(r, 'Dup.md', dup);
+    vaultBackup(r);
+    const found = di(r, ['find']);
+    ok0(found, 'find');
+    const split = found.out.notes.find((n) => n.path.endsWith('Split.md'));
+    assert.deepEqual([split?.open, split?.malformed.map((m) => m.line)], [0, [1]]);
+    assert.deepEqual(found.out.notes.find((n) => n.path.endsWith('Dup.md'))?.malformed.map((m) => m.line), [1, 3]);
+    const none = di(r, ['start', abs(r, 'Split.md')]);
+    assert.equal(none.code, 1);
+    assert.match(none.out.message, /1 malformed/);
+    assert.deepEqual(none.out.malformed.map((m) => m.line), [1]);
+    const s = di(r, ['start', abs(r, 'Dup.md')]);
+    ok0(s, 'start Dup.md');
+    assert.deepEqual(s.out.threads.map((t) => t.id), ['bbbb']);
+    assert.deepEqual(s.out.malformed.map((m) => [m.line, /cc-aaaa/.test(m.reason)]), [[1, true], [3, true]]);
+    claudeResolve(r, 'Dup.md', s.out);
+    ok0(di(r, ['finish', abs(r, 'Dup.md')]), 'finish Dup.md');
+    assert.equal(read(r, 'Dup.md'), dup.replace('==beta=={>>cc-bbbb question: why?<<}', 'beta'));
+  }],
+  ['G21', 'a git conflict shown as an example inside a code fence does not refuse the note', () => {
+    const r = mkrepo();
+    write(r, 'Git notes.md', 'How to read a merge conflict:\n\n```\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\n```\n\nWhy ==three phases=={>>cc-a1b2 question: why not two?<<} here.\n');
+    vaultBackup(r);
+    fullPass(r, 'Git notes.md');
+  }],
+  ['G22', 'start output past 20k chars goes to a file under the git dir, and stdout names it', () => {
+    const r = mkrepo();
+    let rows = 'Intro.\n\n| Option | Cost | Notes |\n|---|---|---|\n';
+    for (let i = 0; i < 15; i++) rows += `| Option ${i} | $${i * 10} | ==good value for the money and easy to set up in an afternoon=={>>cc-t${100 + i} comment: tighten this note<<} |\n`;
+    write(r, 'Table.md', rows);
+    vaultBackup(r);
+    const s = di(r, ['start', abs(r, 'Table.md')]);
+    ok0(s, 'start');
+    assert.ok(JSON.stringify(s.out).length < 1000, JSON.stringify(s.out).slice(0, 200));
+    assert.ok(s.out.outFile.startsWith(path.join(r.v, '.git')), s.out.outFile);
+    const full = JSON.parse(fs.readFileSync(s.out.outFile, 'utf8'));
+    assert.equal(full.threads.length, 15);
+    const t = full.threads[0];
+    claudeEdit(r, 'Table.md', t.block, full.threads.reduce((b, x) => b.replace(x.raw, 'good value'), t.block));
+    ok0(di(r, ['finish', abs(r, 'Table.md')]), 'finish');
+    assert.ok(!fs.existsSync(s.out.outFile), 'finish removes the output file');
+  }],
+  ['G23', 'find from another folder falls back to the vault that holds the skill; start takes a note name like an Obsidian link; .trash is skipped', () => {
+    const r = mkrepo();
+    const skill = path.join(r.v, 'AI Context', 'skills', 'doc-iterate');
+    fs.mkdirSync(skill, { recursive: true });
+    for (const f of ['doc-iterate.mjs', 'ccformat.mjs', 'guard.mjs']) fs.copyFileSync(path.join(path.dirname(HELPER), f), path.join(skill, f));
+    write(r, 'Projects/Draft.md', 'A ==b=={>>cc-aaaa question: q?<<} c.\n');
+    write(r, '.trash/Draft.md', 'A ==b=={>>cc-bbbb question: q?<<} c.\n');
+    write(r, '.trash/Old idea.md', 'A ==b=={>>cc-cccc question: q?<<} c.\n');
+    vaultBackup(r);
+    const other = mkrepo();
+    const run = (cwd, args) => { const p = spawnSync(process.execPath, [path.join(skill, 'doc-iterate.mjs'), ...args], { cwd, encoding: 'utf8' }); return { code: p.status, out: JSON.parse(p.stdout) }; };
+    for (const cwd of [other.v, other.root]) {
+      const f = run(cwd, ['find']);
+      ok0(f, `find from ${cwd}`);
+      assert.deepEqual(f.out.notes.map((n) => path.relative(r.v, n.path)), [path.join('Projects', 'Draft.md')], cwd);
+    }
+    for (const name of ['Draft', 'draft.md', 'Projects/Draft']) {
+      const s = run(other.v, ['start', name]);
+      ok0(s, `start ${name}`);
+      assert.equal(s.out.path, 'Projects/Draft.md', name);
+      ok0(run(other.v, ['finish', name, '--abandon']), `abandon ${name}`);
+    }
+    write(r, 'Draft.md', 'Top ==level=={>>cc-dddd question: q?<<}.\n');
+    const both = run(r.v, ['start', 'Draft']);
+    assert.equal(both.code, 2);
+    assert.match(both.out.error, /Draft\.md.*Projects\/Draft\.md|Projects\/Draft\.md.*Draft\.md/s);
+    const missing = run(r.v, ['start', 'Nope']);
+    assert.equal(missing.code, 2);
+    assert.match(missing.out.error, /no note named "Nope"/);
   }],
 ];
 

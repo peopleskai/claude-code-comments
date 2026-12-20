@@ -182,6 +182,80 @@ for (const form of FORMS) {
     assert.deepEqual(outcomes(passes(booked, tripsWith('Day trips: Sintra, Óbidos.'))), { c2a1: 'resolved', q2b2: 'resolved' });
   });
 
+  // Interrogate round (DESIGN §8): USER_EDIT_LOST compares tokens, never substrings.
+  const lostOf = (last, before, after) => guard(before, after, userEdits(last, before)).problems.map(({ code, kind, text }) => `${code} ${kind} ${text}`);
+
+  t('U8 USER_EDIT_LOST B: an inserted short word is a whole token, so "nothing" does not keep "not"', () => {
+    const last = 'The bridge is safe for bikes.\n';
+    const before = f('The bridge is not safe for ==bikes=={>>cc-k7f3 comment: friendlier<<}.\n');
+    assert.deepEqual(lostOf(last, before, 'The bridge is safe for cyclists; nothing to worry about.\n'), ['USER_EDIT_LOST insert not']);
+    assert.deepEqual(lostOf(last, before, 'The bridge is not safe for cyclists.\n'), []);
+  });
+
+  t('U8 USER_EDIT_LOST B: an anchor exempts only its own highlight, so the rest of the user\'s insertion is checked', () => {
+    const last = 'Day trips: Sintra, Cascais.\n';
+    const own = f('Day trips: Sintra, Cascais. Book trains a day ahead because ==seats sell out=={>>cc-k7f3 comment: tighten<<}.\n');
+    assert.deepEqual(lostOf(last, own, 'Day trips: Sintra, Cascais. Seats go fast.\n'), ['USER_EDIT_LOST insert Book trains a day ahead because']);
+    assert.deepEqual(lostOf(last, own, 'Day trips: Sintra, Cascais. Book trains a day ahead because seats go fast.\n'), []);
+    const other = f('==Day trips=={>>cc-k7f3 comment: swap Cascais for Obidos<<}: Sintra, Cascais. Book trains a day ahead, seats ==sell=={>>cc-a1b2 question: how fast?<<} out.\n');
+    assert.deepEqual(lostOf(last, other, 'Day trips: Sintra, Obidos. sell\n'), ['USER_EDIT_LOST insert Book trains a day ahead, seats', 'USER_EDIT_LOST insert out']);
+    assert.deepEqual(lostOf(last, other, 'Day trips: Sintra, Obidos. Book trains a day ahead, seats sell out.\n'), []);
+  });
+
+  t('U8 USER_EDIT_LOST B: each deleted sentence counts on its own, so a partial restore is caught', () => {
+    const last = 'Lisbon in May. Cascais is crowded. Cascais has beaches. Sintra is cool.\n';
+    const before = f('==Lisbon in May=={>>cc-k7f3 comment: add a short intro<<}. Sintra is cool.\n');
+    assert.deepEqual(lostOf(last, before, 'Lisbon in May is warm. Cascais has beaches. Sintra is cool.\n'), ['USER_EDIT_LOST delete Cascais has beaches']);
+    assert.deepEqual(lostOf(last, before, 'Lisbon in May is warm. Sintra is cool.\n'), []);
+  });
+
+  t('U8 USER_EDIT_LOST B: a deleted short word counts when it comes back next to an old neighbour, not elsewhere', () => {
+    const before = f('Prices are ==low=={>>cc-c002 comment: tighten<<}; nothing else changes.\n');
+    assert.deepEqual(lostOf('Prices are not low; nothing else changes.\n', before, 'Prices are not low; nothing else changes.\n'), ['USER_EDIT_LOST delete not']);
+    const last = 'We go to the store at noon.\n';
+    const store = f('We go to store at ==noon=={>>cc-c1c1 comment: earlier<<}.\n');
+    assert.deepEqual(lostOf(last, store, 'We go to store at nine; the bus is late.\n'), []);
+    assert.deepEqual(lostOf(last, store, 'We go to the store at nine.\n'), ['USER_EDIT_LOST delete the']);
+  });
+
+  t('U8 USER_EDIT_LOST B: markup-only edits count, so a wikilink or bold the user added must survive', () => {
+    const last = 'Visit Sintra on day two. See the palace.\n';
+    for (const [open, close] of [['[[', ']]'], ['**', '**']]) {
+      const before = f(`Visit ${open}Sintra${close} on day two. See the ==palace=={>>cc-c002 comment: shorter<<}.\n`);
+      assert.deepEqual(lostOf(last, before, 'Visit Sintra on day two. See it.\n'), [`USER_EDIT_LOST insert ${open}`, `USER_EDIT_LOST insert ${close}`], open);
+      assert.deepEqual(lostOf(last, before, `Visit ${open}Sintra${close} on day two. See it.\n`), [], open);
+    }
+  });
+
+  t('U8 MISMATCH C: a resolved question keeps its text as whole tokens inside a rewritten block', () => {
+    const before = f('==Day trips=={>>cc-k7f3 comment: tighten<<}: the bridge is ==safe=={>>cc-a1b2 question: really?<<} and costs ==$30=={>>cc-b2c3 question: per person?<<}.\n');
+    for (const after of ['Day trips: the bridge is unsafe and costs $300.\n', 'Day trips: bridge safety is fine and costs $30.\n', 'Day trips: the bridge is safe and costs $30.50.\n', 'Day trips: the bridge is safe and costs $30,000.\n']) {
+      assert.deepEqual(codes(guard(before, after)), ['MISMATCH'], after);
+    }
+    assert.deepEqual(outcomes(passes(before, 'Trips: the bridge is safe, and costs $30.\n')), { k7f3: 'resolved', a1b2: 'resolved', b2c3: 'resolved' });
+    passes(f('An un==safe=={>>cc-a1b2 question: really?<<} bridge, ==they say=={>>cc-k7f3 comment: cite<<}.\n'), 'An unsafe bridge, per the city.\n');
+  });
+
+  t('U8 MISMATCH D: a block typed next to a resolved comment\'s block, or a rewrite that adds a block, is MISMATCH', () => {
+    const before = f('Intro paragraph.\n\nWe leave ==early=={>>cc-k7f3 comment: say what time<<}.\n\nClosing paragraph.\n');
+    const claude = 'Intro paragraph.\n\nWe leave at 7 am.\n\nClosing paragraph.\n';
+    passes(before, claude);
+    for (const after of [claude.replace('7 am.', '7 am.\n\nUser typed this.'), claude.replace('Intro paragraph.\n\n', 'Intro paragraph.\n\nUser typed this.\n\n'), claude.replace('7 am.', '7 am.\n- a typed list item')]) {
+      assert.deepEqual(codes(guard(before, after)), ['MISMATCH'], after);
+    }
+    const item = f('- one ==item=={>>cc-k7f3 comment: say which<<}\n- two\n');
+    passes(item, '- one thing\n- two\n');
+    assert.deepEqual(codes(guard(item, '- one thing\n- typed\n- two\n')), ['MISMATCH']);
+  });
+
+  t('U8 MISMATCH E: a rewrite keeps the user\'s CriticMarkup delimiters and {>> <<} notes verbatim', () => {
+    const before = f('She ==walked=={>>cc-k7f3 comment: tenser<<} {++very ++}slowly {~~to~>toward~~} the door{>>check with Ana<<}.\n');
+    passes(before, 'She crept {++very ++}slowly {~~to~>toward~~} the door{>>check with Ana<<}.\n');
+    for (const after of ['She crept slowly toward the door{>>check with Ana<<}.\n', 'She crept {++very ++}slowly {~~to~>toward~~} the door{>>Ana agreed<<}.\n', 'She crept {++very ++}slowly {~~to~>toward~~} the door.\n']) {
+      assert.deepEqual(codes(guard(before, after)), ['MISMATCH'], after);
+    }
+  });
+
   t('U8 UNADDRESSED: an open thread left as is', () => {
     const before = why + f('She walked ==slowly=={>>cc-k7f3 comment: tenser<<} out.\n');
     const r = guard(before, `Why three phases here.\n${before.split('\n')[1]}\n`);
@@ -241,6 +315,26 @@ for (const form of FORMS) {
     }
   });
 }
+
+test('U8 G: a duplicated id is no thread, so both copies stay as they are while another thread resolves', () => {
+  const before = 'First ==alpha=={>>cc-aaaa question: what?<<} here.\n\nCopy: ==alpha=={>>cc-aaaa question: what?<<} here.\n\nWhy ==beta=={>>cc-bbbb question: why?<<} now.\n';
+  const after = before.replace('==beta=={>>cc-bbbb question: why?<<}', 'beta');
+  assert.deepEqual(outcomes(passes(before, after)), { bbbb: 'resolved' });
+  assert.deepEqual(codes(guard(before, after.replace('==alpha=={>>cc-aaaa question: what?<<} here.\n\nCopy', 'alpha here.\n\nCopy'))), ['MISMATCH']);
+});
+
+test('U8 I: a conflict example inside a code fence is no CONFLICT', () => {
+  const before = 'How to read a conflict:\n\n```\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\n```\n\nWhy ==three=={>>cc-a1b2 question: why?<<} here.\n';
+  passes(before, before.replace('==three=={>>cc-a1b2 question: why?<<}', 'three'));
+  assert.deepEqual(codes(guard(before, before.replace('Why', '<<<<<<< HEAD\nWhy'))), ['CONFLICT']);
+});
+
+test('U8 T: a point comment owns the whole run of blocks above it, so a heading right above a table can be edited', () => {
+  const before = 'Intro.\n\n# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n\n{>>cc-ab12 comment: [on "Data"] call it Dataset<<}\n\nOutro.\n';
+  const after = 'Intro.\n\n# Dataset\n| a | b |\n|---|---|\n| 1 | 2 |\n\nOutro.\n';
+  assert.deepEqual(outcomes(passes(before, after)), { ab12: 'resolved' });
+  assert.deepEqual(codes(guard(before, after.replace('Intro.', 'Intro!'))), ['MISMATCH']);
+});
 
 test('U8 MALFORMED: a leftover {== or ==} of a CriticMarkup anchor', () => {
   const before = 'She walked {==slowly==}{>>cc-k7f3 comment: tenser<<} in.\n';
