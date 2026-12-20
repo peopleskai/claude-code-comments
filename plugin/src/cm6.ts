@@ -1,4 +1,3 @@
-// cm6: styles cc anchors in Live Preview and Source mode with mark decorations only; nothing is hidden.
 import { Decoration, ViewPlugin } from '@codemirror/view';
 import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
 import type { Range } from '@codemirror/state';

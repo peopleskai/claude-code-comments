@@ -1,4 +1,3 @@
-// Claude Code Comments: highlight text, leave a question, comment or research note inline, and hand the note to /doc-iterate.
 import { FileSystemAdapter, MarkdownView, Notice, Plugin, debounce } from 'obsidian';
 import type { Editor } from 'obsidian';
 import { parse } from '../../skill/doc-iterate/ccformat.mjs';

@@ -1,4 +1,3 @@
-// keys: what Enter does in the comment window, per the "Save comment with" setting (DESIGN §2.1). Pure: no obsidian import.
 import type { SaveKey } from './settings';
 
 export interface KeyLike {

@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// doc-iterate: the git helper behind the /doc-iterate skill (DESIGN §3.1). Node, no deps, JSON on stdout.
-// usage: find [dir] | start <note> [--refresh] | finish <note> [--summary <file>] [--abandon] | encode <text> | encode --file <file>
-// <note> is a path, or a note name resolved like an Obsidian link ("Draft", "Projects/Draft").
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -17,7 +14,6 @@ const LOCKED = /Unable to create '[^']*\.lock'|\.lock': File exists/;
 const ZERO = '0'.repeat(40);
 /** Obsidian's trash folder: notes there are deleted. */
 const TRASH = /^\.trash\//;
-/** Least word similarity (similarity()) at which a past pass on another path, or before a deletion, counts as this note's. */
 const SAME_NOTE = 0.5;
 /** Past this many characters the JSON goes to a file and stdout only names it, since a longer tool result gets cut. */
 const MAX_STDOUT = 20000;
@@ -43,7 +39,6 @@ function gitAt(cwd) {
 
 /** @typedef {{note: string, vault: string, P: string, git: ReturnType<typeof gitAt>, gitDir: string, dir: string, key: string}} Ctx */
 
-/** The repositories to look in when no path is given: the cwd's, then the vault that holds this skill's own folder. */
 function vaults() {
   /** @type {string[]} */
   const out = [];
@@ -132,7 +127,7 @@ const catBlob = (ctx, blob) => lf(ctx.git(['cat-file', '-p', blob]).stdout);
 /** @param {Ctx} ctx */
 const hashNote = (ctx) => ctx.git(['hash-object', '-w', '--', ctx.P]).stdout.trim();
 
-/** Trailers from the last paragraph of a commit message. @param {string} body */
+/** @param {string} body */
 function trailers(body) {
   /** @type {Record<string, string>} */
   const t = {};
@@ -143,7 +138,7 @@ function trailers(body) {
   return t;
 }
 
-/** Text of each blob, in one git call. Missing blobs are left out. @param {Ctx} ctx @param {string[]} blobs */
+/** @param {Ctx} ctx @param {string[]} blobs */
 function catBlobs(ctx, blobs) {
   /** @type {Map<string, string>} */
   const out = new Map();
@@ -188,7 +183,7 @@ function findBaseline(ctx, cpb, cp) {
     }
   }
   const log = git(['log', '-E', '--grep=^Doc-Iterate-Blob: [0-9a-f]{40}$', '--format=%H%x1f%B%x1e', 'HEAD']).stdout;
-  /** @type {{commit: string, blob: string, path: string}[]} newest first */
+  /** @type {{commit: string, blob: string, path: string}[]} */
   const records = [];
   for (const rec of log.split('\x1e')) {
     const [commit, body] = rec.replace(/^\s+/, '').split('\x1f');
@@ -199,7 +194,6 @@ function findBaseline(ctx, cpb, cp) {
   }
   const linked = records.find((r) => paths.has(r.path) && (blobs.has(r.blob) || r.blob === cpb));
   if (linked) return { ...linked, by: 'history' };
-  // A record whose path still names another note is that note's pass, even when the two notes began as copies.
   const free = (/** @type {string} */ p) => { const f = path.join(ctx.vault, p); return !fs.existsSync(f) || fs.realpathSync.native(f) === ctx.note; };
   const candidates = records.filter((r) => free(r.path));
   const texts = catBlobs(ctx, [...new Set(candidates.map((r) => r.blob))]);
@@ -208,7 +202,6 @@ function findBaseline(ctx, cpb, cp) {
 }
 
 /**
- * Commits exactly `blob` at P on top of HEAD with a compare-and-swap, touching nothing else.
  * @param {Ctx} ctx @param {string} blob @param {string} message @param {string[]} warnings
  */
 function commitBlob(ctx, blob, message, warnings) {
@@ -245,7 +238,7 @@ function commitBlob(ctx, blob, message, warnings) {
 
 /** @param {Ctx} ctx */
 const sessionPath = (ctx) => path.join(ctx.dir, `${ctx.key}.json`);
-/** Where a command's JSON goes when it is too long for stdout. @param {Ctx} ctx */
+/** @param {Ctx} ctx */
 const outPath = (ctx) => path.join(ctx.dir, `${ctx.key}.out.json`);
 /** @param {Ctx} ctx */
 function readSession(ctx) {
@@ -267,7 +260,7 @@ function dropSession(ctx) {
   return had;
 }
 
-/** Word diff of the marker-stripped baseline and snapshot. @param {Ctx} ctx @param {string} base @param {string} now @param {string|null} header a first line, or none */
+/** @param {Ctx} ctx @param {string} base @param {string} now @param {string|null} header a first line, or none */
 function userDiff(ctx, base, now, header) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'di-'));
   let out;
@@ -290,7 +283,7 @@ function userDiff(ctx, base, now, header) {
   return { display, diffFile };
 }
 
-/** Shortest unique text ending at `at`, kept after `floor` when that is enough. @param {string} doc @param {number} at @param {number} floor */
+/** @param {string} doc @param {number} at @param {number} floor */
 function contextBefore(doc, at, floor) {
   const unique = (/** @type {string} */ s) => { const i = doc.indexOf(s); return i >= 0 && doc.indexOf(s, i + 1) < 0; };
   for (const lo of floor < at ? [floor, 0] : [0]) {
@@ -378,10 +371,7 @@ function finish(note, { summary, abandon }) {
   return { code: 0, out: { ok: true, path: ctx.P, checkpoint: session.checkpoint, commit, blob, threads, warnings, problems: [] }, spill: outPath(ctx) };
 }
 
-/**
- * Notes in a vault with open comments, or with malformed ones, newest first. Notes in .trash are deleted, so they are skipped.
- * @param {string} vault
- */
+/** @param {string} vault */
 function notesIn(vault) {
   const r = gitAt(vault)(['grep', '-lz', '-F', '--untracked', '-e', '{>>cc-'], { ok: [0, 1] });
   const notes = [];
@@ -395,11 +385,7 @@ function notesIn(vault) {
   return notes.map(({ mtime, ...n }) => n);
 }
 
-/**
- * find [dir]: the notes with comments in dir's repository. With no dir, in the cwd's repository, or else in the vault that
- * holds this skill's folder (Claude Code may run from a project outside the vault).
- * @param {string} [dir]
- */
+/** @param {string} [dir] */
 function find(dir) {
   let all = vaults();
   if (dir) {

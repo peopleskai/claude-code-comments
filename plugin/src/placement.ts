@@ -1,4 +1,3 @@
-// placement: where a new comment on a selection goes (DESIGN §1.3). Pure: no obsidian import.
 import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form, Placement, Thread } from '../../skill/doc-iterate/ccformat.mjs';
 
@@ -13,14 +12,11 @@ const USER_CRITIC = () => /\{\+\+[\s\S]*?\+\+\}|\{--[\s\S]*?--\}|\{~~[\s\S]*?~~\
 const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*\r?$/;
 const EMBED = /^!\[\[[^\]\n]*\]\][ \t]*\r?$/;
 const DELIM_ROW = /^(?=.*\|)[ \t|:-]*-[ \t|:-]*\r?$/;
-/** A point anchor's quote of its selection: `[on "<text>"] `, with " and \ in the text escaped by a backslash. */
 const QUOTE = /^\[on "((?:[^"\\]|\\[\s\S])*)"\] /;
 
-/** The threads a selection hits: a non-empty selection must overlap an anchor, a bare cursor may touch one. */
 export const hits = (threads: Thread[], from: number, to: number): Thread[] =>
   threads.filter(({ anchor: x }) => (from === to ? x.from <= from && from <= x.to : from < x.to && x.from < to));
 
-/** The quote at the start of a point anchor's first note body, and the selection text it holds. */
 export function splitQuote(body: string): { prefix: string; text: string } | null {
   const m = QUOTE.exec(body);
   return m && { prefix: m[0], text: m[1].replace(/\\([\s\S])/g, '$1') };
@@ -59,7 +55,6 @@ export function place(doc: string, from: number, to: number, form: Form): Placem
   return { type: 'point', afterOffset, indent: indentFor(lines, lineOf(afterOffset), lineOf(blockStart(doc, afterOffset, ranges))), quote };
 }
 
-/** The line's container prefixes, any number of them in any order, and whether the rest is a thematic break. */
 function lead(line: string): { len: number; rest: string; hr: boolean } {
   for (let len = 0; ; ) {
     const rest = line.slice(len);
@@ -108,14 +103,12 @@ function pairs(doc: string, masked: string, ranges: [number, number][], start: n
   return starts.every((s) => delimsBefore(masked, s, a) % 2 === 0);
 }
 
-/** Whether an odd run of backslashes ends at i, escaping the character there. */
 function escaped(doc: string, i: number): boolean {
   let n = 0;
   while (i - n > 0 && doc[i - n - 1] === '\\') n++;
   return n % 2 === 1;
 }
 
-/** The == delimiters Obsidian sees in masked[s, a): escaped characters and code are skipped. */
 function delimsBefore(masked: string, s: number, a: number): number {
   let n = 0;
   for (let i = s; i < a - 1; i++) {
@@ -160,7 +153,6 @@ function setext(lines: string[], i: number): boolean {
   return false;
 }
 
-/** The point anchor's indent: the content indent of the list item holding the block's last line e, or "". */
 function indentFor(lines: string[], e: number, head: number): string {
   // A quote line or a rule ("- - -" too) is no list item, but it may sit inside one: then its leading spaces find the item.
   // A lazy line belongs to the list item its block starts with.

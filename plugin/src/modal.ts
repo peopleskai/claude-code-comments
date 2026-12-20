@@ -1,4 +1,3 @@
-// modal: the Claude Code comment popup, and the pure plans that turn its result into one editor transaction.
 import { Modal, Notice, Platform } from 'obsidian';
 import type { App, Editor } from 'obsidian';
 import { insertChanges, newId, parse, serializeNote, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
@@ -16,7 +15,6 @@ const KINDS: { kind: UserKind; label: string; desc: string }[] = [
   { kind: 'research', label: 'Research', desc: 'Claude investigates and adds sourced findings' },
 ];
 
-/** The [on "…"] prefix of a point anchor's first note, which an edit keeps as it is. */
 const quoteOf = (t: Thread, n: Note) => (t.anchor.point && n === t.anchor.notes[0] ? splitQuote(n.body)?.prefix ?? '' : '');
 const labelOf = (k: string) => KINDS.find((x) => x.kind === k)?.label ?? k;
 const clip = (s: string, n: number) => (Array.from(s).length > n ? Array.from(s).slice(0, n).join('') + '…' : s);
@@ -30,7 +28,6 @@ function apply(doc: string, changes: Change[]): string {
   return out + doc.slice(p);
 }
 
-/** A new comment's anchor takes form; a follow-up or an edit keeps the thread's own form. */
 export function planSave(doc: string, target: Target, kind: UserKind, body: string, form: Form): Change[] | string {
   if (target.type === 'edit') {
     const t = parse(doc).threads.find((x) => x.id === target.id);

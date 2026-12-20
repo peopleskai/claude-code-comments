@@ -1,5 +1,3 @@
-// install: copy the built plugin and the /doc-iterate skill into an Obsidian vault. Builds nothing, deletes nothing.
-// usage: node scripts/install.mjs --vault <path> [--plugin-only | --skill-only]
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

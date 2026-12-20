@@ -1,4 +1,3 @@
-// settings-tab: the plugin's tab in Obsidian's Settings (DESIGN §2.1). Every change saves the whole settings object.
 import { PluginSettingTab, Setting } from 'obsidian';
 import type { App, Plugin } from 'obsidian';
 import { SAVE_KEYS } from './settings';

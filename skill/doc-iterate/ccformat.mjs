@@ -1,5 +1,3 @@
-// ccformat: parse, strip, encode and insert cc review comments in a Markdown note. Pure ESM, no deps.
-//
 // Grammar (every marker on one line):
 //   note   = "{>>cc-" id " " kind ": " body "<<}"     id = [a-z0-9]{4}; body is encoded, never holds "<<}" or "\n"
 //   kind   = question | comment | research | reply
@@ -18,7 +16,7 @@
 /** @typedef {{type: 'inline', from: number, to: number, form: Form} | {type: 'point', afterOffset: number, indent: string, quote: string} | {type: 'existing', thread: Thread}} Placement */
 /** @typedef {{from: number, to: number, insert: string}} Change */
 
-/** @type {Record<Form, [string, string]>} the delimiters around an anchor's text */
+/** @type {Record<Form, [string, string]>} */
 export const FORMS = { plain: ['==', '=='], critic: ['{==', '==}'] };
 export const NOTE = () => /\{>>cc-([a-z0-9]{4}) (question|comment|research|reply): ((?:(?!<<\})[^\n])*)<<\}/g;
 /** Groups: 1 CriticMarkup text, 2 plain text, 3 the notes. */
@@ -28,10 +26,9 @@ export const LOOSE = () => /\{>>cc-/g;
 export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|\r?$)/;
 export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
 const STARTER = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)|`{3,}|~{3,})|^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
-/** A fence line, opened after any quote markers and list markers. Groups: 1 the container prefix, 2 the fence. */
 const FENCE = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(`{3,}|~{3,})/;
 const QUOTE_LINE = /^[ \t]*>/;
-/** How many blockquotes a line is in. @param {string} line */
+/** @param {string} line */
 const depth = (line) => (/^(?:[ \t]*>)*/.exec(line)?.[0].match(/>/g) ?? []).length;
 
 /** @type {Record<string, string>} */
@@ -76,7 +73,7 @@ export function mask(doc) {
       if (/^(---|\.\.\.)[ \t]*\r?$/.test(lines[j])) { ranges.push([0, end(j)]); i = j + 1; break; }
     }
   }
-  /** @type {number[]} content columns of the open list items */
+  /** @type {number[]} */
   const stack = [];
   let prevBlank = true, prevCode = false;
   for (; i < lines.length; i++) {
@@ -128,7 +125,6 @@ export function mask(doc) {
     }
     if (close > 0) { ranges.push([m.index, close]); re.lastIndex = close; }
   }
-  // A %% or $$ span can hold a block range (a fence, an indented line): merge them, so the ranges are disjoint.
   /** @type {[number, number][]} */
   const merged = [];
   for (const r of ranges.sort((a, b) => a[0] - b[0])) {
@@ -202,7 +198,6 @@ export function parse(doc) {
 }
 
 /**
- * The raw span that resolving a thread replaces, and the highlight it keeps (the §1.2 strip rules).
  * @param {string} doc @param {Anchor} a
  * @returns {{from: number, to: number, keep?: [number, number]}}
  */
