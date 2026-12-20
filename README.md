@@ -17,10 +17,10 @@ The repo has two parts:
 3. **Address the comments.** In Claude Code, from the vault folder, run:
 
    ```
-   /doc-iterate <note>
+   /obsidian-comments:doc-iterate <note>
    ```
 
-   `<note>` can be a path or a note name, the way an Obsidian link gives it. With no note, the skill lists the notes that have open comments.
+   `<note>` can be a path or a note name, the way an Obsidian link gives it. With no note, the skill lists the notes that have open comments. If you installed the skill with the script instead of the plugin, the command is `/doc-iterate`.
 
 Comments live in the note itself as plain Markdown, so they sync and diff like any other text:
 
@@ -52,20 +52,30 @@ Requirements:
 - git.
 - The vault as a git repository, with at least one commit.
 
-Install:
+### The Claude Code skill
+
+This repository is a Claude Code plugin marketplace. In Claude Code, run:
+
+```
+/plugin marketplace add peopleskai/claude-code-comments
+/plugin install obsidian-comments@claude-code-comments
+```
+
+Updates come through `/plugin`. While the repository is private, Claude Code uses your own git credentials to clone it. For example, `gh auth login` followed by `gh auth setup-git` sets them up.
+
+### The Obsidian plugin
 
 ```sh
 npm install
 npm run build
-node scripts/install.mjs --vault <path to your vault>
+node scripts/install.mjs --vault <path to your vault> --plugin-only
 ```
 
-The install script does two things:
+This copies the plugin into `<vault>/.obsidian/plugins/claude-code-comments`. Then turn it on under **Settings → Community plugins**.
 
-- It copies the plugin into `<vault>/.obsidian/plugins/claude-code-comments`.
-- It copies the skill into `~/.claude/skills/doc-iterate`, or into `<dir>/doc-iterate` if you pass `--skills <dir>`.
+### Without the plugin marketplace
 
-To install one part only, add `--plugin-only` or `--skill-only`. Then turn the plugin on under **Settings → Community plugins**.
+`node scripts/install.mjs --vault <path>` installs both parts. The skill goes into `~/.claude/skills/doc-iterate`, or into `<dir>/doc-iterate` if you pass `--skills <dir>`. `--skill-only` installs just the skill and needs no `--vault`.
 
 ## Settings
 
