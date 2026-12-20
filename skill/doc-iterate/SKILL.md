@@ -7,7 +7,7 @@ description: Work through the Claude Code comments (questions, comments, researc
 
 The user highlighted text in a Markdown note in a git-controlled Obsidian vault and left notes for you. Address every open note. Never overwrite text the user wrote.
 
-`H` below means `node "<this skill's base directory>/doc-iterate.mjs"`. It prints JSON. Always quote the note argument. If the JSON is only `{ok, outFile, chars, message}`, the full output was too long for stdout: Read `outFile` and use that JSON instead.
+`H` below means `node "${CLAUDE_SKILL_DIR}/doc-iterate.mjs"`. It prints JSON. Always quote the note argument. If the JSON is only `{ok, outFile, chars, message}`, the full output was too long for stdout: Read `outFile` and use that JSON instead.
 
 ## Comment format
 - A note is `{>>cc-<id> <kind>: <body><<}`. The id is 4 characters from `[a-z0-9]`. The user writes the kinds `question`, `comment` and `research`. Only you write `reply`.
