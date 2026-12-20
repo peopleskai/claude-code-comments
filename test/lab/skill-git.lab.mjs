@@ -1,4 +1,5 @@
 // Skill git lab (DESIGN §4 G1-G17, G5b): drives skill/doc-iterate/doc-iterate.mjs against throwaway repos with a bare origin.
+// The notes mix plain ==text== and CriticMarkup {==text==} anchors, and a comment's block holds a user ==highlight==.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,11 +13,11 @@ const NOTE = [
   '',
   'Intro paragraph about alpha and beta. It costs $30 per seat.',
   '',
-  'She walked {==slowly to the door==}{>>cc-k7f3 comment: make this tenser<<}.',
+  'She walked ==slowly to the door=={>>cc-k7f3 comment: make this tenser<<}. ==Mind the step.==',
   '',
   'Why {==three phases==}{>>cc-a1b2 question: why not two?<<} in the rollout?',
   '',
-  'Prices rose {==12% in 2024==}{>>cc-r1r1 research: verify this number<<} last year.',
+  'Prices rose ==12% in 2024=={>>cc-r1r1 research: verify this number<<} last year.',
   '',
   '- a list item',
   '  that wraps',
@@ -26,7 +27,7 @@ const NOTE = [
   'Closing gamma paragraph.',
   '',
 ].join('\n');
-const WAITING = 'Old {==question==}{>>cc-w1w1 question: q?<<}{>>cc-w1w1 reply: which one?<<} still waiting.\n';
+const WAITING = 'Old ==question=={>>cc-w1w1 question: q?<<}{>>cc-w1w1 reply: which one?<<} still waiting.\n';
 
 /** @typedef {{root: string, v: string, origin: string, refs: string}} Repo */
 /** @type {Repo[]} */
@@ -180,7 +181,7 @@ const checks = [
     claudeEdit(r, 'Plan.md', 'beta', 'BETA-TWO');
     vaultBackup(r);
     claudeEdit(r, 'Plan.md', 'gamma', 'GAMMA-THREE');
-    claudeEdit(r, 'Plan.md', 'Closing', '{==Closing==}{>>cc-n3w1 comment: warmer<<}');
+    claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s, 'start');
     assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md' });
@@ -200,7 +201,7 @@ const checks = [
     assert.equal(rev(r, 'HEAD^'), swept);
     assert.deepEqual(changed(r, 'HEAD'), []);
     assert.equal(trailer(r, 'HEAD')['Doc-Iterate-Blob'], rev(r, 'HEAD:Plan.md'));
-    claudeEdit(r, 'Plan.md', 'Closing', '{==Closing==}{>>cc-n3w1 comment: warmer<<}');
+    claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s2 = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s2, 'second start');
     assert.deepEqual(s2.out.baseline, { commit: f.out.commit, blob: f.out.blob, path: 'Plan.md' });
@@ -211,7 +212,7 @@ const checks = [
     fs.mkdirSync(path.join(r.v, 'Designs'));
     fs.renameSync(abs(r, 'Plan.md'), abs(r, 'Designs/Plan v2.md'));
     claudeEdit(r, 'Designs/Plan v2.md', 'Closing gamma paragraph.', 'Closing gamma paragraph, moved.');
-    claudeEdit(r, 'Designs/Plan v2.md', 'Intro', '{==Intro==}{>>cc-n3w1 question: why intro?<<}');
+    claudeEdit(r, 'Designs/Plan v2.md', 'Intro', '==Intro=={>>cc-n3w1 question: why intro?<<}');
     vaultBackup(r);
     const s = di(r, ['start', abs(r, 'Designs/Plan v2.md')]);
     ok0(s, 'start');
@@ -225,9 +226,9 @@ const checks = [
     const old = fullPass(r, 'Draft.md', NOTE);
     fs.renameSync(abs(r, 'Draft.md'), abs(r, 'Final.md'));
     vaultBackup(r);
-    const fresh = fullPass(r, 'Draft.md', 'A new draft {==starts here==}{>>cc-d2d2 comment: punchier<<}.\n');
+    const fresh = fullPass(r, 'Draft.md', 'A new draft ==starts here=={>>cc-d2d2 comment: punchier<<}.\n');
     assert.equal(fresh.start.baseline, null);
-    claudeEdit(r, 'Final.md', 'Closing', '{==Closing==}{>>cc-n3w1 comment: warmer<<}');
+    claudeEdit(r, 'Final.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s = di(r, ['start', abs(r, 'Final.md')]);
     ok0(s, 'start Final.md');
     assert.deepEqual(s.out.baseline, { commit: old.commit, blob: old.blob, path: 'Draft.md' });
@@ -251,7 +252,7 @@ const checks = [
     assert.equal(read(r, 'Note d.md'), 'Plain note d.\n');
     assert.equal(git(r.v, ['status', '--porcelain']), '');
     for (const n of names) {
-      claudeEdit(r, n, 'Closing', '{==Closing==}{>>cc-n3w1 comment: warmer<<}');
+      claudeEdit(r, n, 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
       const s = di(r, ['start', abs(r, n)]);
       ok0(s, `second start ${n}`);
       assert.deepEqual(s.out.baseline, { commit: passes[n].commit, blob: passes[n].blob, path: n }, n);
@@ -296,7 +297,7 @@ const checks = [
   ['G9', 'MERGE_HEAD, conflict markers or a gitignored note: exit 2 and nothing written', () => {
     const r = mkrepo();
     write(r, 'Plan.md', NOTE);
-    write(r, 'Conflict.md', '<<<<<<< HEAD\nmine {==x==}{>>cc-c1c1 question: q?<<}\n=======\ntheirs\n>>>>>>> other\n');
+    write(r, 'Conflict.md', '<<<<<<< HEAD\nmine ==x=={>>cc-c1c1 question: q?<<}\n=======\ntheirs\n>>>>>>> other\n');
     write(r, '.gitignore', 'private/\n');
     write(r, 'private/Secret.md', NOTE);
     vaultBackup(r);
@@ -346,7 +347,7 @@ const checks = [
     f = di(r, ['finish', abs(r, 'Plan.md')]);
     ok0(f, 'finish after the revert');
     assert.equal(f.out.threads.find((t) => t.id === 'w1w1').outcome, 'same');
-    claudeEdit(r, 'Plan.md', 'Closing', '{==Closing==}{>>cc-n3w1 comment: warmer<<}');
+    claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     claudeEdit(r, 'Plan.md', 'alpha', '{==alpha==}{>>cc-n3w2 question: which alpha?<<}');
     const s2 = di(r, ['start', abs(r, 'Plan.md')]);
     claudeResolve(r, 'Plan.md', s2.out, ['n3w1']);
@@ -361,7 +362,7 @@ const checks = [
     fullPass(r, 'Plan.md', NOTE);
     claudeEdit(r, 'Plan.md', '$30', '$50');
     claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', 'Closing paragraph.');
-    claudeEdit(r, 'Plan.md', 'SLOWLY TO THE DOOR!', '{==slowly toward the door==}{>>cc-c0c0 comment: tighten<<}');
+    claudeEdit(r, 'Plan.md', 'SLOWLY TO THE DOOR!', '==slowly toward the door=={>>cc-c0c0 comment: tighten<<}');
     vaultBackup(r);
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s, 'start');
@@ -384,8 +385,8 @@ const checks = [
   ['G12', 'typing after --refresh is MISMATCH, --abandon keeps both edits and the next start shows them; typing before --refresh is in the diff and passes', () => {
     const r = mkrepo();
     fullPass(r, 'Plan.md', NOTE);
-    claudeEdit(r, 'Plan.md', 'alpha', '{==alpha==}{>>cc-c1c1 comment: capitalise<<}');
-    claudeEdit(r, 'Plan.md', 'Closing', '{==Closing==}{>>cc-c2c2 comment: warmer<<}');
+    claudeEdit(r, 'Plan.md', 'alpha', '==alpha=={>>cc-c1c1 comment: capitalise<<}');
+    claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-c2c2 comment: warmer<<}');
     vaultBackup(r);
     ok0(di(r, ['start', abs(r, 'Plan.md')]), 'start');
     const s = di(r, ['start', abs(r, 'Plan.md'), '--refresh']);
@@ -410,7 +411,7 @@ const checks = [
 
     const r2 = mkrepo();
     fullPass(r2, 'Plan.md', NOTE);
-    claudeEdit(r2, 'Plan.md', 'alpha', '{==alpha==}{>>cc-c1c1 comment: capitalise<<}');
+    claudeEdit(r2, 'Plan.md', 'alpha', '==alpha=={>>cc-c1c1 comment: capitalise<<}');
     vaultBackup(r2);
     ok0(di(r2, ['start', abs(r2, 'Plan.md')]), 'start 2');
     claudeEdit(r2, 'Plan.md', 'in the rollout?', 'in the rollout? typed early');
@@ -426,7 +427,7 @@ const checks = [
     vaultBackup(r);
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     claudeResolve(r, 'Plan.md', s.out);
-    claudeEdit(r, 'Plan.md', 'Closing gamma', '{==Closing==}{>>cc-n3w2 question: new one?<<} gamma');
+    claudeEdit(r, 'Plan.md', 'Closing gamma', '==Closing=={>>cc-n3w2 question: new one?<<} gamma');
     const after = read(r, 'Plan.md');
     const head = rev(r, 'HEAD');
     const f = di(r, ['finish', abs(r, 'Plan.md')]);
@@ -456,11 +457,11 @@ const checks = [
   ['G15', 'find lists notes with open threads, untracked ones included, and skips a doc that only documents the format', () => {
     const r = mkrepo();
     write(r, 'A.md', NOTE);
-    write(r, 'Format.md', '# Format\n\nWrite `{==text==}{>>cc-k7f3 comment: body<<}`.\n\n```md\n{==x==}{>>cc-a1b2 question: why?<<}\n```\n');
+    write(r, 'Format.md', '# Format\n\nWrite `==text=={>>cc-k7f3 comment: body<<}` or `{==text==}{>>cc-k7f4 comment: body<<}`.\n\n```md\n==x=={>>cc-a1b2 question: why?<<}\n```\n');
     write(r, 'W.md', WAITING);
     write(r, 'notes.txt', NOTE);
     vaultBackup(r);
-    write(r, 'B.md', 'Untracked {==note==}{>>cc-b1b1 research: look up<<}.\n');
+    write(r, 'B.md', 'Untracked ==note=={>>cc-b1b1 research: look up<<}.\n');
     const f = di(r, ['find']);
     ok0(f, 'find');
     assert.deepEqual(f.out.notes.map((n) => path.relative(r.v, n.path)).sort(), ['A.md', 'B.md']);
@@ -469,7 +470,7 @@ const checks = [
   ['G17', 'a rewrite that drops the user\'s backed-up sentence from its comment\'s block is USER_EDIT_LOST until the sentence is restored', () => {
     const r = mkrepo();
     fullPass(r, 'Plan.md', NOTE);
-    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', '{==Closing==}{>>cc-n3w1 comment: warmer<<} gamma paragraph. Bring snacks for the train.');
+    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', '==Closing=={>>cc-n3w1 comment: warmer<<} gamma paragraph. Bring snacks for the train.');
     vaultBackup(r);
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s, 'start');

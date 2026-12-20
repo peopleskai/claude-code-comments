@@ -11,7 +11,8 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
 
 ## Comment format
 - A note is `{>>cc-<id> <kind>: <body><<}`. The id is 4 characters from `[a-z0-9]`. The user writes the kinds `question`, `comment` and `research`. Only you write `reply`.
-- An anchor is an optional highlight `{==text==}` followed directly by one or more notes with the same id. An anchor without a highlight is a point anchor in its own paragraph. Its first note starts with `[on "<quoted text>"]`.
+- An anchor is an optional highlight, `==text==` or `{==text==}`, followed directly by one or more notes with the same id. An anchor without a highlight is a point anchor in its own paragraph. Its first note starts with `[on "<quoted text>"]`.
+- A `==text==` not followed directly by a note is the user's own highlight. It is plain text: keep it.
 - A thread is `waiting` when its last note is a reply, and `open` otherwise.
 - Bodies are entity-encoded: `&#124;` is `|`, `<br>` is a newline, and so on. `H start` gives you decoded bodies.
 - Markup inside code, frontmatter, `$$` blocks and `%%` blocks is not a comment.
@@ -35,7 +36,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
       <indent>> <findings, at most 6 lines, each starting with "<indent>> ">
       <indent>> Sources: [Title](https://url), [[Vault note]]
       ```
-   2. comments: replace `block` with your rewritten block, in one Edit. The rewrite keeps none of that comment's markup. Every other thread's anchor inside `block` stays exactly as it is, or is resolved by its own kind in the same Edit: a question or research anchor becomes its `text`, and another comment's anchor becomes your rewrite. Comments with the same `block` share that one Edit.
+   2. comments: replace `block` with your rewritten block, in one Edit. The rewrite keeps none of that comment's markup. Every other thread's anchor inside `block` stays exactly as it is, or is resolved by its own kind in the same Edit: a question or research anchor becomes its `text`, and another comment's anchor becomes your rewrite. Comments with the same `block` share that one Edit. Keep the user's own `==highlights==` in `block`, and add no `==` of your own: `finish` reads a new `==` there as a leftover of an anchor.
    3. questions and research anchors that no block Edit resolved: replace `remove` with `text` exactly. `text` is empty for a point anchor, so the markup is deleted.
    - Reply instead of editing a comment only when it is ambiguous, conflicts with a user edit, or needs changes outside its `block`, such as "rename X everywhere". Keep the markup and append a reply right after the anchor's last note, `{>>cc-<id> reply: <encoded text><<}`, asking your question or proposing the change. Get the encoded text from `H encode '<text>'`. If the text contains a single quote, write it to a file and run `H encode --file "<file>"`.
    - Use `raw`, `remove`, `insertAt` and `block` exactly as given. Change no text outside them, and never touch a note you did not write except by resolving the threads `start` returned.
@@ -50,7 +51,7 @@ The user highlighted text in a Markdown note in a git-controlled Obsidian vault 
      - `WAITING_TOUCHED`: restore that waiting thread exactly as it was.
      - `USER_EDIT_LOST` has `thread`, `kind` and `text`. Your rewrite of that comment's `block` dropped or reworded `text`, which the user added since your last pass (`insert`), or put back `text`, which the user deleted (`delete`). Restore the user's version exactly. If the comment really requires changing it, put the original `block` back and reply proposing the change.
      - `BADREPLY`: replace that reply body with the output of `H encode`.
-     - `MALFORMED`: remove the markup residue you left at that line, such as a stray `{==`, `==}`, `<<}` or partial note.
+     - `MALFORMED`: remove the markup residue you left at that line, such as a stray `==`, `{==`, `==}`, `<<}` or partial note. Keep the user's own highlights.
      - `CONFLICT`: run `H finish "<note>" --abandon` and tell the user the note has git conflict markers.
 9. **Report** in the format below. Never push, pull, stash, reset, checkout, revert or merge in the vault, and never commit except through `H`.
 

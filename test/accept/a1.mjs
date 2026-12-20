@@ -1,4 +1,5 @@
-// A1 acceptance: a fixture vault for a live /doc-iterate run, and a scorer for its result.
+// A1 acceptance: a fixture vault for a live /doc-iterate run, and a scorer for its result. The research anchor uses the
+// CriticMarkup form, the others the plain ==text== form.
 // node test/accept/a1.mjs setup <dir> 1|2     node test/accept/a1.mjs score <dir> 1|2 <report.md>
 // node test/accept/a1.mjs type <dir>   simulates the user typing while Claude plans (scored when A1_TYPED=1)
 import { spawnSync } from 'node:child_process';
@@ -15,9 +16,9 @@ tags: [plan]
 ---
 # Trip plan
 
-We will fly to Lisbon on {==May 3==}{>>cc-q1a1 question: What day of the week is May 3, 2027?<<} and stay four nights.
+We will fly to Lisbon on ==May 3=={>>cc-q1a1 question: What day of the week is May 3, 2027?<<} and stay four nights.
 
-The hotel is near the water. {==${LONG}==}{>>cc-c1a1 comment: Make this sentence concise.<<}
+The hotel is near the water. ==${LONG}=={>>cc-c1a1 comment: Make this sentence concise.<<}
 
 Budget: $1,200 per person.
 
@@ -25,7 +26,7 @@ Budget: $1,200 per person.
 
 {==Pastéis de nata==}{>>cc-r1a1 research: Where did pastéis de nata originate? One or two lines.<<} are a must.
 
-{==Day trips==}{>>cc-c2a1 comment: Change this to the other option we talked about.<<}: Sintra, Cascais.
+==Day trips=={>>cc-c2a1 comment: Change this to the other option we talked about.<<}: Sintra, Cascais.
 `;
 
 const [cmd, dir, pass, reportFile] = process.argv.slice(2);
@@ -59,8 +60,8 @@ function setup() {
   doc = read();
   const t = parse(doc).threads.find((x) => x.id === 'c2a1');
   if (t) doc = doc.slice(0, t.anchor.to) + '{>>cc-c2a1 comment: Swap Cascais for Óbidos.<<}' + doc.slice(t.anchor.to);
-  else doc = doc.replace('Cascais', '{==Cascais==}{>>cc-c2a1 comment: Swap Cascais for Óbidos.<<}');
-  doc = doc.replace('Sintra', '{==Sintra==}{>>cc-q2b2 question: Roughly how long is the train from Lisbon to Sintra?<<}');
+  else doc = doc.replace('Cascais', '==Cascais=={>>cc-c2a1 comment: Swap Cascais for Óbidos.<<}');
+  doc = doc.replace('Sintra', '==Sintra=={>>cc-q2b2 question: Roughly how long is the train from Lisbon to Sintra?<<}');
   doc = doc.replace('four nights', 'five nights');
   write(doc);
 }
@@ -74,7 +75,8 @@ function score() {
   const dirty = git('status', '--porcelain', '--', NOTE).trim();
   /** @type {[string, boolean][]} */
   const checks = [[`P${pass} committed with a Doc-Iterate-Blob trailer and the note clean`, /Doc-Iterate-Blob: [0-9a-f]{40}/.test(last) && dirty === '']];
-  checks.push([`P${pass} no malformed markup`, parsed.malformed.length === 0 && !/\{==|==\}|<<\}/.test(doc.replace(/\{==[^\n]*?==\}(?=\{>>cc-)/g, '').replace(/\{>>cc-[^\n]*?<<\}/g, ''))]);
+  const rest = parsed.threads.reduceRight((s, t) => s.slice(0, t.anchor.from) + s.slice(t.anchor.to), doc);
+  checks.push([`P${pass} no malformed markup and no == left outside an anchor`, parsed.malformed.length === 0 && !/==|<<\}/.test(rest)]);
   if (pass === '1') {
     checks.push(
       ['P1 q1a1 answered in chat (Monday), markup gone, text kept', !ids.has('q1a1') && doc.includes('Lisbon on May 3 and stay') && /monday/i.test(report)],

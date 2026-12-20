@@ -3,21 +3,26 @@
 // Grammar (every marker on one line):
 //   note   = "{>>cc-" id " " kind ": " body "<<}"     id = [a-z0-9]{4}; body is encoded, never holds "<<}" or "\n"
 //   kind   = question | comment | research | reply
-//   anchor = [ "{==" text "==}" ] note+               all notes of an anchor share one id
+//   anchor = [ "==" text "==" | "{==" text "==}" ] note+   all notes of an anchor share one id; a plain text holds no "==",
+//            a CriticMarkup text no "{==" or "==}". A "==text==" not followed by a note is the user's own highlight.
 //   point  = an anchor with no text, inserted as "\n\n" indent note+ at the end of a block's last line
 
 /** @typedef {'question'|'comment'|'research'} UserKind */
 /** @typedef {UserKind|'reply'} Kind */
+/** @typedef {'plain'|'critic'} Form how a new anchor marks its text: Obsidian's ==text== or CriticMarkup's {==text==} */
 /** @typedef {{id: string, kind: Kind, body: string, from: number, to: number}} Note */
 /** @typedef {{from: number, to: number, text: string|null, textFrom: number, textTo: number, notes: Note[], line: number, point: boolean, pointFrom?: number}} Anchor */
 /** @typedef {{id: string, kind: UserKind, anchor: Anchor, status: 'open'|'waiting'}} Thread */
 /** @typedef {{line: number, col: number, reason: string}} Malformed */
 /** @typedef {{threads: Thread[], malformed: Malformed[]}} Parsed */
-/** @typedef {{type: 'inline', from: number, to: number} | {type: 'point', afterOffset: number, indent: string, quote: string} | {type: 'existing', thread: Thread}} Placement */
+/** @typedef {{type: 'inline', from: number, to: number, form: Form} | {type: 'point', afterOffset: number, indent: string, quote: string} | {type: 'existing', thread: Thread}} Placement */
 /** @typedef {{from: number, to: number, insert: string}} Change */
 
+/** @type {Record<Form, [string, string]>} the delimiters around an anchor's text */
+export const FORMS = { plain: ['==', '=='], critic: ['{==', '==}'] };
 export const NOTE = () => /\{>>cc-([a-z0-9]{4}) (question|comment|research|reply): ((?:(?!<<\})[^\n])*)<<\}/g;
-export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\})?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
+/** Groups: 1 CriticMarkup text, 2 plain text, 3 the notes. */
+export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n])+)==)?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
 export const LOOSE = () => /\{>>cc-/g;
 export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|$)/;
 export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
@@ -116,8 +121,8 @@ export function mask(doc) {
   return { text: blank(doc, ranges), ranges };
 }
 
-/** @param {string} doc @param {[number, number][]} ranges disjoint */
-function blank(doc, ranges) {
+/** doc with every char of the ranges except "\n" replaced by a space. @param {string} doc @param {[number, number][]} ranges disjoint */
+export function blank(doc, ranges) {
   let out = '', p = 0;
   for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
     out += doc.slice(p, a) + doc.slice(a, b).replace(/[^\n]/g, ' ');
@@ -150,25 +155,26 @@ export function parse(doc) {
   const threads = [];
   const seen = new Set();
   for (const r of m.matchAll(RUN())) {
-    const from = r.index, to = from + r[0].length, notesFrom = to - r[2].length;
+    const from = r.index, to = from + r[0].length, notesFrom = to - r[3].length;
     /** @type {Note[]} */
     const notes = [];
     const re = new RegExp(NOTE().source, 'y');
     let p = 0;
-    for (let n; (n = re.exec(r[2])); p = re.lastIndex) {
+    for (let n; (n = re.exec(r[3])); p = re.lastIndex) {
       const bodyFrom = notesFrom + n.index + n[0].length - 3 - n[3].length;
       notes.push({ id: n[1], kind: /** @type {Kind} */ (n[2]), body: decode(doc.slice(bodyFrom, bodyFrom + n[3].length)), from: notesFrom + n.index, to: notesFrom + re.lastIndex });
     }
-    if (p !== r[2].length) continue;
+    if (p !== r[3].length) continue;
     const id = notes[0].id;
     if (notes.some((n) => n.id !== id)) { bad(from, 'notes with different ids in one anchor'); continue; }
     if (notes[0].kind === 'reply') { bad(from, `cc-${id} starts with a reply`); continue; }
     if (seen.has(id)) { bad(from, `cc-${id} has more than one anchor`); continue; }
     seen.add(id);
-    const point = r[1] === undefined;
-    const textTo = point ? from : from + 3 + r[1].length;
+    const text = r[1] ?? r[2];
+    const point = text === undefined;
+    const textFrom = point ? from : from + (r[1] === undefined ? 2 : 3), textTo = point ? from : textFrom + text.length;
     /** @type {Anchor} */
-    const anchor = { from, to, text: point ? null : doc.slice(from + 3, textTo), textFrom: point ? from : from + 3, textTo, notes, line: at(from).line, point };
+    const anchor = { from, to, text: point ? null : doc.slice(textFrom, textTo), textFrom, textTo, notes, line: at(from).line, point };
     const ls = doc.lastIndexOf('\n', from - 1) + 1;
     if (point && ls >= 2 && doc[ls - 2] === '\n' && /^[ \t]*$/.test(doc.slice(ls, from)) && (to === doc.length || doc[to] === '\n')) anchor.pointFrom = ls - 2;
     threads.push({ id, kind: /** @type {UserKind} */ (notes[0].kind), anchor, status: notes[notes.length - 1].kind === 'reply' ? 'waiting' : 'open' });
@@ -225,17 +231,21 @@ export function newId(doc, rand = () => crypto.getRandomValues(new Uint32Array(1
 }
 
 /**
- * Changes, in original-doc offsets, that add a note: a new inline or point anchor, or a follow-up on an existing thread.
+ * Changes, in original-doc offsets, that add a note: a new inline anchor in the placement's form, a point anchor, or a
+ * follow-up on an existing thread, which keeps the thread's own form.
  * @param {string} doc @param {Placement} p @param {Kind} kind @param {string} body decoded @param {string} [id]
  * @returns {Change[]}
  */
 export function insertChanges(doc, p, kind, body, id = newId(doc)) {
-  if (p.type === 'inline') return [{ from: p.from, to: p.from, insert: '{==' }, { from: p.to, to: p.to, insert: '==}' + serializeNote(id, kind, body) }];
+  if (p.type === 'inline') {
+    const [open, close] = FORMS[p.form];
+    return [{ from: p.from, to: p.from, insert: open }, { from: p.to, to: p.to, insert: close + serializeNote(id, kind, body) }];
+  }
   if (p.type === 'point') return [{ from: p.afterOffset, to: p.afterOffset, insert: '\n\n' + p.indent + serializeNote(id, kind, decode(p.quote) + body) }];
   return [{ from: p.thread.anchor.to, to: p.thread.anchor.to, insert: serializeNote(p.thread.id, kind, body) }];
 }
 
-/** The exact raw anchor: from "{==" (or the "\n\n" of a point anchor) to the end of its last note. @param {string} doc @param {Thread} t */
+/** The exact raw anchor: from "==" or "{==" (or the "\n\n" of a point anchor) to the end of its last note. @param {string} doc @param {Thread} t */
 export const anchorRaw = (doc, t) => doc.slice(t.anchor.pointFrom ?? t.anchor.from, t.anchor.to);
 
 /** The raw string that resolving the thread replaces with its highlight text ("" for a point anchor). @param {string} doc @param {Thread} t */

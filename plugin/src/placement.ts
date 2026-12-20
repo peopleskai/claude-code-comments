@@ -1,6 +1,6 @@
 // placement: where a new comment on a selection goes (DESIGN §1.3). Pure: no obsidian import.
-import { HEADING, ITEM, RUN, blockEnd, col, encode, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
-import type { Placement } from '../../skill/doc-iterate/ccformat.mjs';
+import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
+import type { Form, Placement } from '../../skill/doc-iterate/ccformat.mjs';
 
 const PREFIX = /^[ \t]*(?:>[ \t]?)*(?:\[![^\]]*\][+-]?[ \t]*)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:\[.\][ \t]+)?(?:\[\^[^\]]+\]:[ \t]*)?/;
 const BLOCK_ID = / \^[A-Za-z0-9-]+[ \t]*$/;
@@ -10,7 +10,7 @@ const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const EMBED_LINE = /^[ \t]*(?:>[ \t]?)*!\[\[[^\]\n]*\]\][ \t]*$/;
 const DELIM_ROW = /^(?=.*\|)[ \t|:-]*-[ \t|:-]*$/;
 
-export function place(doc: string, from: number, to: number): Placement | null {
+export function place(doc: string, from: number, to: number, form: Form): Placement | null {
   if (from > to) [from, to] = [to, from];
   const hit = parse(doc).threads.find((t) => from <= t.anchor.to && to >= t.anchor.from);
   if (hit) return { type: 'existing', thread: hit };
@@ -29,7 +29,7 @@ export function place(doc: string, from: number, to: number): Placement | null {
     const id = BLOCK_ID.exec(line);
     if (id) b = Math.min(b, ls + id.index);
     trim();
-    if (a < b && inlineOk(doc, a, b, lines, li, ls)) return { type: 'inline', from: a, to: b };
+    if (a < b && inlineOk(doc, a, b, lines, li, ls, form)) return { type: 'inline', from: a, to: b, form };
   }
   const afterOffset = blockEnd(doc, a < b ? b - 1 : from);
   const sel = a < b ? doc.slice(a, b) : doc.slice(from, to).trim();
@@ -37,18 +37,31 @@ export function place(doc: string, from: number, to: number): Placement | null {
   return { type: 'point', afterOffset, indent: indentFor(lines, lineOf(afterOffset)), quote };
 }
 
-function inlineOk(doc: string, a: number, b: number, lines: string[], li: number, ls: number): boolean {
+function inlineOk(doc: string, a: number, b: number, lines: string[], li: number, ls: number, form: Form): boolean {
   const text = doc.slice(a, b), line = lines[li];
-  if (mask(doc).ranges.some(([x, y]) => x < b && y > a)) return false;
+  const { text: masked, ranges } = mask(doc);
+  if (ranges.some(([x, y]) => x < b && y > a)) return false;
   if (HEADING.test(line) || EMBED_LINE.test(line) || DELIM_ROW.test(line) || setext(lines, li)) return false;
   if (text.includes('|') || CRITIC.test(text)) return false;
+  if (form === 'plain' && clashesWithHighlights(doc, masked, ranges, a, b)) return false;
   for (const s of line.matchAll(INLINE)) {
     const x = ls + s.index, y = x + s[0].length;
     if ((x < a && a < y) || (x < b && b < y)) return false;
   }
-  const probe = `{==${text}==}${serializeNote('0000', 'comment', 'x')}`;
+  const [open, close] = FORMS[form];
+  const probe = `${open}${text}${close}${serializeNote('0000', 'comment', 'x')}`;
   const m = RUN().exec(probe);
-  return !!m && m.index === 0 && m[0].length === probe.length && m[1] === text;
+  return !!m && m.index === 0 && m[0].length === probe.length && (m[1] ?? m[2]) === text;
+}
+
+/**
+ * Obsidian pairs == runs left to right, so a plain anchor's == must not touch an "=" (or the user's highlight would take
+ * ours as its own end), the selection must hold no "==", and it must not sit inside the user's open ==highlight: an odd
+ * number of == from the start of its block.
+ */
+function clashesWithHighlights(doc: string, masked: string, ranges: [number, number][], a: number, b: number): boolean {
+  if (/^=|=$|==/.test(doc.slice(a, b)) || doc[a - 1] === '=' || doc[b] === '=') return true;
+  return (masked.slice(blockStart(doc, a, ranges), a).match(/==/g)?.length ?? 0) % 2 === 1;
 }
 
 function setext(lines: string[], i: number): boolean {

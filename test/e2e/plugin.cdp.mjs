@@ -1,7 +1,7 @@
-// plugin.cdp.mjs: E1-E10 (DESIGN §4) plus X1-X3 (refusal, re-locate/abort, point-anchor edit) against a real, isolated Obsidian driven over CDP with trusted input.
+// plugin.cdp.mjs: E1-E12 (DESIGN §4) plus X1-X3 (refusal, re-locate/abort, point-anchor edit) against a real, isolated Obsidian driven over CDP with trusted input.
 // usage: node test/e2e/plugin.cdp.mjs   (Windows, Obsidian installed in %LOCALAPPDATA%\Programs\Obsidian)
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,17 +12,19 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const outDir = path.join(root, 'test/e2e/out');
 const OBSIDIAN = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Obsidian', 'Obsidian.exe');
 const ID = 'claude-code-comments';
-const CTRL = 2, SHIFT = 8;
+const ALT = 1, CTRL = 2, META = 4, SHIFT = 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const FIXTURES = {
   'Basics.md': 'Hello world from the fixture.\n\nAnother line here.\n',
   'E3.md': 'She walked slowly to the door.\n\nThe end.\n',
   'E5.md': '# Heading five\n\nFirst para line.\n\nSecond para line.\n\n```js\nconst fence = 1;\n```\n\n| h1 | h2 |\n|----|----|\n| c1 | c2 |\n| c3 | c4 |\n\nEnd.\n',
-  'E6.md': 'Research {==this claim==}{>>cc-r5r5 research: verify it<<} please.\n\n| x | y |\n|---|---|\n| alpha | beta |\n| gamma | delta |\n\nAfter the table.\n',
+  'E6.md': 'Research ==this claim=={>>cc-r5r5 research: verify it<<} please, ==not this one==.\n\nAlso {==that claim==}{>>cc-r6r6 research: and this<<} here.\n\n| x | y |\n|---|---|\n| alpha | beta |\n| gamma | delta |\n\nAfter the table.\n',
   'E7.md': 'Why three phases and not two?\n\nThe {==gate==}{>>cc-r1r1 question: which gate?<<}{>>cc-r1r1 reply: Phase 2 has a gate.<<} matters.\n',
-  'E8.md': 'Draft {==text==}{>>cc-e8e8 comment: tighten<<} here.\n',
-  'E9.md': 'Alpha {==one==}{>>cc-e9a1 question: why?<<} beta.\n',
+  'E8.md': 'Draft ==text=={>>cc-e8e8 comment: tighten<<} here.\n',
+  'E9.md': 'Alpha ==one=={>>cc-e9a1 question: why?<<} beta.\n',
+  'E11.md': 'One two three four.\n',
+  'E12.md': 'Alpha beta gamma.\n\nDelta epsilon.\n',
   'X1.md': 'Intro para.\n\n```js\nlet open = 1;\nstill code\n',
   'X2.md': 'Alpha beta gamma.\n\nDelta epsilon.\n',
   'X3.md': '# Title words\n\nBody.\n',
@@ -55,11 +57,11 @@ async function waitFor(fn, ms = 5000, what = 'condition') {
   }
 }
 
-async function connect(port) {
+async function connect(port, match = (t) => t.type === 'page' && t.url.startsWith('app://obsidian.md'), what = 'the Obsidian page target') {
   const page = await waitFor(async () => {
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    return list.find((t) => t.type === 'page' && t.url.startsWith('app://obsidian.md'));
-  }, 30000, 'the Obsidian page target');
+    return list.find(match);
+  }, 30000, what);
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
   let seq = 0;
@@ -125,20 +127,29 @@ async function main() {
     await cdp.send('Log.enable');
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
 
-    const run = async (fn, ...args) => {
-      const r = await cdp.send('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true, userGesture: true });
+    // run, mouse and shot act on one window: the main one, or the Settings window (see openSettings).
+    const runIn = (win) => async (fn, ...args) => {
+      const r = await win.send('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true, userGesture: true });
       if (r.exceptionDetails) throw new Error(`page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
       return r.result.value;
     };
-    const mouse = async ({ x, y }, button = 'left') => {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-      for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 });
+    const mouseIn = (win) => async ({ x, y }, button = 'left') => {
+      await win.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      for (const type of ['mousePressed', 'mouseReleased']) await win.send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 });
       await sleep(150);
     };
+    const shotIn = (win) => async (name) => {
+      const { data } = await win.send('Page.captureScreenshot', { format: 'png' });
+      const file = path.join(outDir, `${name}.png`);
+      writeFileSync(file, Buffer.from(data, 'base64'));
+      return file;
+    };
+    const run = runIn(cdp), mouse = mouseIn(cdp), shot = shotIn(cdp);
     const KEYS = { Enter: ['Enter', 13], Escape: ['Escape', 27], M: ['KeyM', 77], z: ['KeyZ', 90], a: ['KeyA', 65] };
     const key = async (k, modifiers = 0) => {
       const [code, vk] = KEYS[k];
-      const text = k === 'Enter' && !modifiers ? '\r' : undefined;
+      // Enter and Shift+Enter type a character, so they need text; with Ctrl, Cmd or Alt it is a raw key, as in Chromium.
+      const text = k === 'Enter' && !(modifiers & (CTRL | META | ALT)) ? '\r' : undefined;
       await cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', modifiers, key: k, code, windowsVirtualKeyCode: vk, text });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: k, code, windowsVirtualKeyCode: vk });
       await sleep(150);
@@ -146,12 +157,6 @@ async function main() {
     const type = async (text) => {
       await cdp.send('Input.insertText', { text });
       await sleep(100);
-    };
-    const shot = async (name) => {
-      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-      const file = path.join(outDir, `${name}.png`);
-      writeFileSync(file, Buffer.from(data, 'base64'));
-      return file;
     };
     const disk = (name) => readFileSync(path.join(vault, name), 'utf8');
 
@@ -227,6 +232,32 @@ async function main() {
     const waitModal = () => waitFor(modal, 5000, 'the comment modal');
     const waitClosed = () => waitFor(() => run(() => !document.querySelector('.modal-container')), 5000, 'the modal to close');
     const save = () => run(async () => (await app.workspace.activeLeaf.view.save(), true));
+    // Opens our settings tab. Obsidian 1.15 shows Settings in its own window when the vault config settingsPopoutWindow is
+    // on (the default in a fresh vault), so the returned run/mouse/shot act on that window over its own CDP target.
+    const openSettings = async () => {
+      const popout = await run(async (id) => {
+        app.setting.open();
+        app.setting.openTabById(id);
+        await new Promise((r) => setTimeout(r, 300));
+        return app.setting.modalEl.ownerDocument !== document;
+      }, ID);
+      const win = popout ? await connect(port, (t) => t.type === 'page' && t.title.startsWith('Settings'), 'the Settings window') : cdp;
+      const s = { run: runIn(win), mouse: mouseIn(win), shot: shotIn(win) };
+      s.item = (name) =>
+        waitFor(() => s.run((name) => {
+          const item = [...document.querySelectorAll('.mod-settings .vertical-tab-content .setting-item')].find((i) => i.querySelector('.setting-item-name')?.textContent.startsWith(name));
+          const ctl = item?.querySelector('.checkbox-container, select');
+          if (!ctl) return null;
+          const r = ctl.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, on: ctl.classList.contains('is-enabled'), value: ctl.tagName === 'SELECT' ? ctl.value : null, options: ctl.tagName === 'SELECT' ? [...ctl.options].map((o) => o.text) : null };
+        }, name), 5000, `the setting "${name}"`);
+      s.close = async () => {
+        if (win !== cdp) win.close();
+        await run(() => (app.setting.close(), true));
+        await waitFor(() => run(() => !app.setting.modalEl.isConnected), 5000, 'Settings to close');
+      };
+      return s;
+    };
     const statusText = () => run(() => {
       const el = document.querySelector(`.status-bar-item.plugin-claude-code-comments`);
       return el && el.style.display !== 'none' ? el.textContent : null;
@@ -283,7 +314,7 @@ async function main() {
         ok(m.title === 'Claude Code comment' && m.quote === 'Another line', `modal ${show(m)}`);
         return shot('E2');
       }],
-      ['E3', 'Research note with | newline $ is written encoded at the selection', async () => {
+      ['E3', 'Research note with | Shift+Enter newline $ is saved by a plain Enter, written encoded at the selection', async () => {
         const orig = FIXTURES['E3.md'];
         await openNote('E3.md');
         await select('slowly to the door');
@@ -291,17 +322,17 @@ async function main() {
         await waitModal();
         await mouse(await center('.ccc-modal .ccc-kind[data-kind="research"]'));
         await type('a|b');
-        await key('Enter');
+        await key('Enter', SHIFT);
         await type('c$5');
         const m = await modal();
         ok(m.pressed === 'research' && m.value === 'a|b\nc$5', `modal ${show(m)}`);
         await shot('E3-modal');
-        await key('Enter', CTRL);
+        await key('Enter');
         await waitClosed();
         await save();
         const text = disk('E3.md');
         const id = /\{>>cc-([a-z0-9]{4}) /.exec(text)?.[1];
-        const want = orig.replace('slowly to the door', `{==slowly to the door==}{>>cc-${id} research: a&#124;b<br>c&#36;5<<}`);
+        const want = orig.replace('slowly to the door', `==slowly to the door=={>>cc-${id} research: a&#124;b<br>c&#36;5<<}`);
         ok(id && text === want, `disk ${show(text)}`);
         ok(strip(text).text === orig, 'strip(disk) differs from the original');
         const data = JSON.parse(readFileSync(path.join(vault, '.obsidian/plugins', ID, 'data.json'), 'utf8'));
@@ -337,11 +368,27 @@ async function main() {
         ok(show(cells) === '[2,2,2]', `Reading view table cells per row ${show(cells)}`);
         return file;
       }],
-      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source; a table-cell comment keeps the cell count', async () => {
-        const decor = () => run(() => ({
-          hl: document.querySelectorAll('.workspace-leaf.mod-active .cm-content .ccc-hl.ccc-research').length,
-          raw: document.querySelectorAll('.workspace-leaf.mod-active .cm-content .ccc-raw').length,
-        }));
+      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source, our colour over Obsidian\'s highlight in both forms; a table-cell comment keeps the cell count', async () => {
+        // Each of our highlights: its text, its own background, the background of any Obsidian highlight span around or
+        // inside it (must be transparent so ours shows), and the character shown just before it.
+        const decor = () => run(() => {
+          const bg = (n) => getComputedStyle(n).backgroundColor;
+          const hls = [...document.querySelectorAll('.workspace-leaf.mod-active .cm-content .ccc-hl.ccc-research')];
+          return {
+            hl: hls.length,
+            raw: document.querySelectorAll('.workspace-leaf.mod-active .cm-content .ccc-raw').length,
+            nativeOnUserHighlight: document.querySelectorAll('.workspace-leaf.mod-active .cm-content .cm-highlight:not(:has(.ccc-hl)):not(.ccc-hl *)').length,
+            spans: hls.map((el) => {
+              const line = el.closest('.cm-line');
+              const range = document.createRange();
+              range.setStart(line, 0);
+              range.setEnd(el, 0);
+              return { text: el.textContent, own: bg(el), native: [el.closest('.cm-highlight'), ...el.querySelectorAll('.cm-highlight')].filter(Boolean).map(bg), shownBefore: range.toString().slice(-3) };
+            }),
+          };
+        });
+        const clear = 'rgba(0, 0, 0, 0)';
+        const coloured = (d) => d.spans.length >= 2 && d.spans.every((s) => s.own !== clear && s.native.every((n) => n === clear));
         const lpCells = () => run(() => [...document.querySelectorAll('.workspace-leaf.mod-active .cm-content table tr')].map((tr) => tr.querySelectorAll('th, td').length));
         await openNote('E6.md');
         await select('After the table', 0);
@@ -353,8 +400,12 @@ async function main() {
         await shot('E6-source');
         ok(lp.hl > 0 && lp.raw > 0, `Live Preview decorations ${show(lp)}`);
         ok(src.hl > 0 && src.raw > 0, `Source mode decorations ${show(src)}`);
+        ok(coloured(lp) && coloured(src), `our colour must win over Obsidian's highlight: Live Preview ${show(lp.spans)}, Source ${show(src.spans)}`);
+        const plain = lp.spans.find((s) => s.text === 'this claim');
+        ok(plain && !plain.shownBefore.includes('{'), `the plain anchor shows a brace before its text in Live Preview: ${show(plain)}`);
+        ok(lp.nativeOnUserHighlight > 0, `the user's own ==highlight== is not an Obsidian highlight in Live Preview: ${show(lp)}`);
         await addComment('gamma', 'cell note');
-        ok(/\| \{==gamma==\}\{>>cc-[a-z0-9]{4} [a-z]+: cell note<<\} \| delta \|/.test(disk('E6.md')), `disk ${show(disk('E6.md'))}`);
+        ok(/\| ==gamma==\{>>cc-[a-z0-9]{4} [a-z]+: cell note<<\} \| delta \|/.test(disk('E6.md')), `disk ${show(disk('E6.md'))}`);
         await setMode('source', false);
         await select('After the table', 0);
         await sleep(300);
@@ -379,7 +430,7 @@ async function main() {
         await waitClosed();
         await save();
         const withFollowUp = disk('E7.md');
-        ok(/\{>>cc-r1r1 reply: Phase 2 has a gate\.<<\}\{>>cc-r1r1 (question|comment|research): which phase\?<<\}/.test(withFollowUp), `follow-up ${show(withFollowUp)}`);
+        ok(/The \{==gate==\}\{>>cc-r1r1 question: which gate\?<<\}\{>>cc-r1r1 reply: Phase 2 has a gate\.<<\}\{>>cc-r1r1 (question|comment|research): which phase\?<<\}/.test(withFollowUp), `follow-up must keep the CriticMarkup anchor with the plain setting: ${show(withFollowUp)}`);
 
         await addComment('three phases', 'why not two?');
         const id = parse(disk('E7.md')).threads.find((t) => t.id !== 'r1r1')?.id;
@@ -441,7 +492,7 @@ async function main() {
         await openNote('E9.md');
         const before = await waitFor(statusText, 3000, 'the status bar');
         ok(before === 'Claude: 1 open · 0 waiting', `status before ${show(before)}`);
-        const next = FIXTURES['E9.md'].replace('why?<<}', 'why?<<}{>>cc-e9a1 reply: because.<<}') + '\nMore {==two==}{>>cc-e9b2 comment: expand<<} text.\n';
+        const next = FIXTURES['E9.md'].replace('why?<<}', 'why?<<}{>>cc-e9a1 reply: because.<<}') + '\nMore ==two=={>>cc-e9b2 comment: expand<<} text.\n';
         writeFileSync(path.join(vault, 'E9.md'), next);
         await waitFor(async () => (await run(() => app.workspace.activeEditor.editor.getValue())) === next, 15000, 'Obsidian to load the external write');
         const after = await waitFor(async () => ((await statusText()) === 'Claude: 1 open · 1 waiting' ? true : null), 3000, 'the status bar to update').catch(async () => statusText());
@@ -474,7 +525,7 @@ async function main() {
         await waitClosed();
         await save();
         const id = /\{>>cc-([a-z0-9]{4}) /.exec(disk('X2.md'))?.[1];
-        const moved = `Inserted line.\n\nAlpha {==beta==}{>>cc-${id} research: moved<<} gamma.\n\nDelta epsilon.\n`;
+        const moved = `Inserted line.\n\nAlpha ==beta=={>>cc-${id} research: moved<<} gamma.\n\nDelta epsilon.\n`;
         ok(disk('X2.md') === moved, `re-located ${show(disk('X2.md'))}`);
         await select('epsilon');
         await key('M', CTRL | SHIFT);
@@ -514,6 +565,138 @@ async function main() {
         ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; second body<<}\n\nBody.\n`, `edited ${show(disk('X3.md'))}`);
         return file;
       }],
+      ['E11', 'Save comment with: per setting, trusted Enter, Shift+Enter and Ctrl+Enter save or type a newline as set, IME Enter never saves, the hint follows', async () => {
+        const dataFile = path.join(vault, '.obsidian/plugins', ID, 'data.json');
+        const dataJson = () => (existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, 'utf8')) : {});
+        const setSaveKey = async (value, file) => {
+          const s = await openSettings();
+          const at = await s.item('Save comment with');
+          ok(show(at.options) === show(['Enter', 'Ctrl/Cmd+Enter', 'None']), `dropdown options ${show(at.options)}`);
+          await s.run((value) => {
+            const sel = [...document.querySelectorAll('.mod-settings .setting-item')].find((i) => i.querySelector('.setting-item-name')?.textContent === 'Save comment with').querySelector('select');
+            sel.value = value;
+            sel.dispatchEvent(new Event('change'));
+            return true;
+          }, value);
+          await waitFor(async () => dataJson().saveKey === value && (await s.item('Save comment with')).value === value, 3000, `data.json saveKey ${value}`);
+          if (file) await s.shot(file);
+          await s.close();
+        };
+        const open = async (word) => {
+          await openNote('E11.md');
+          await select(word);
+          await key('M', CTRL | SHIFT);
+          await waitModal();
+          await waitFor(async () => (await modal()).focused, 2000, 'the textarea focus');
+        };
+        const hint = () => run(() => document.querySelector('.ccc-modal .ccc-hint')?.textContent ?? null);
+        // IME: Chromium marks a keydown made while a composition is open with isComposing, keyCode 229. CDP cannot type
+        // one, so these are dispatched on the textarea; the plugin's listeners and Obsidian's keymap both see them.
+        const imeEnter = async (ctrl, what) => {
+          const r = await run((ctrl) => {
+            for (const init of [{ isComposing: true, keyCode: 229 }, { isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) {
+              const ta = document.querySelector('.ccc-modal .ccc-textarea');
+              if (!ta) return `saved by the IME ${ctrl ? 'Ctrl+' : ''}Enter before ${JSON.stringify(init)}`;
+              ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: ctrl, bubbles: true, cancelable: true, ...init }));
+            }
+            return document.querySelector('.ccc-modal') ? 'open' : `saved by the IME ${ctrl ? 'Ctrl+' : ''}Enter`;
+          }, ctrl);
+          ok(r === 'open', `${what}: ${r}`);
+        };
+        const stillOpen = async (want, what) => {
+          await sleep(300);
+          const m = await modal();
+          ok(m && m.value === want, `${what}: the modal must stay open with ${show(want)}, got ${show(m)}`);
+        };
+        const saved = async (word, body, what) => {
+          await waitClosed().catch(() => { throw new Fail(`${what}: the modal did not close`); });
+          await save();
+          const t = parse(disk('E11.md')).threads.find((x) => x.anchor.text === word);
+          ok(t && t.anchor.notes[0].body === body, `${what}: want ${show(body)} on ${word}, disk ${show(disk('E11.md'))}`);
+        };
+        const before = disk('E11.md');
+
+        await setSaveKey('enter');
+        await open('One');
+        ok(await hint() === 'Enter to save · Shift+Enter for a new line · Esc to cancel', `hint ${show(await hint())}`);
+        await type('a');
+        await key('Enter', SHIFT);
+        await stillOpen('a\n', 'enter: Shift+Enter');
+        await type('b');
+        await imeEnter(true, 'enter');
+        await imeEnter(false, 'enter');
+        await stillOpen('a\nb', 'enter: IME Ctrl+Enter and IME Enter');
+        ok(disk('E11.md') === before, `an IME Enter changed the note: ${show(disk('E11.md'))}`);
+        await key('Enter');
+        await saved('One', 'a\nb', 'enter: Enter');
+        await open('two');
+        await type('c');
+        await key('Enter', CTRL);
+        await saved('two', 'c', 'enter: Ctrl+Enter');
+
+        await setSaveKey('mod-enter');
+        await open('three');
+        ok(await hint() === 'Ctrl+Enter to save · Esc to cancel', `hint ${show(await hint())}`);
+        await type('a');
+        await key('Enter');
+        await key('Enter', SHIFT);
+        await type('b');
+        await imeEnter(true, 'mod-enter');
+        await stillOpen('a\n\nb', 'mod-enter: Enter, Shift+Enter and IME Ctrl+Enter');
+        await key('Enter', CTRL);
+        await saved('three', 'a\n\nb', 'mod-enter: Ctrl+Enter');
+
+        await setSaveKey('none', 'E11-settings-none');
+        await open('four');
+        ok(await hint() === 'Enter for a new line · Esc to cancel', `hint ${show(await hint())}`);
+        await type('a');
+        await key('Enter');
+        await key('Enter', SHIFT);
+        await key('Enter', CTRL);
+        await type('b');
+        await stillOpen('a\n\n\nb', 'none: Enter, Shift+Enter and Ctrl+Enter');
+        const file = await shot('E11-none-modal');
+        await mouse(await center('.ccc-modal .ccc-save'));
+        await saved('four', 'a\n\n\nb', 'none: the Add comment button');
+
+        await setSaveKey('enter');
+        ok(strip(disk('E11.md')).text === FIXTURES['E11.md'], 'strip(disk) differs from the original');
+        return file;
+      }],
+      ['E12', 'settings tab: CriticMarkup on writes {==…==}, off writes ==…==, an edit keeps its anchor\'s form, data.json keeps lastKind', async () => {
+        const dataFile = path.join(vault, '.obsidian/plugins', ID, 'data.json');
+        const dataJson = () => (existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, 'utf8')) : {});
+        const toggle = async (want) => {
+          const s = await openSettings();
+          const at = await s.item('Use CriticMarkup highlights');
+          if (at.on !== want) await s.mouse(at);
+          await waitFor(async () => dataJson().criticMarkup === want && (await s.item('Use CriticMarkup highlights')).on === want, 3000, `the toggle and data.json criticMarkup ${want}`);
+          await s.shot(want ? 'E12-settings-on' : 'E12-settings-off');
+          await s.close();
+        };
+        const lastKind = dataJson().lastKind ?? 'comment';
+        await toggle(true);
+        ok(dataJson().lastKind === lastKind, `data.json lost lastKind: ${show(dataJson())}`);
+        await openNote('E12.md');
+        await addComment('beta', 'in critic');
+        const id = /\{>>cc-([a-z0-9]{4}) /.exec(disk('E12.md'))?.[1];
+        ok(new RegExp(`^Alpha \\{==beta==\\}\\{>>cc-${id} [a-z]+: in critic<<\\} gamma\\.\\n`).test(disk('E12.md')), `toggle on: ${show(disk('E12.md'))}`);
+        await toggle(false);
+        await openNote('E12.md');
+        await addComment('epsilon', 'in plain');
+        ok(/\nDelta ==epsilon==\{>>cc-[a-z0-9]{4} [a-z]+: in plain<<\}\.\n$/.test(disk('E12.md')), `toggle off: ${show(disk('E12.md'))}`);
+        await select('beta', 2);
+        await key('M', CTRL | SHIFT);
+        await waitModal();
+        await key('a', CTRL);
+        await type('edited in plain mode');
+        await key('Enter', CTRL);
+        await waitClosed();
+        await save();
+        ok(new RegExp(`^Alpha \\{==beta==\\}\\{>>cc-${id} [a-z]+: edited in plain mode<<\\} gamma\\.\\n`).test(disk('E12.md')), `edit changed the form: ${show(disk('E12.md'))}`);
+        ok(strip(disk('E12.md')).text === FIXTURES['E12.md'], 'strip(disk) differs from the original');
+        return shot('E12');
+      }],
       ['E10', 'no console errors from the plugin', async () => {
         const fromPlugin = () => errors.filter((e) => e.includes('claude-code-comments'));
         const ours = fromPlugin();
@@ -526,8 +709,11 @@ async function main() {
       }],
     ];
 
-    for (const [name, desc, fn] of CHECKS) {
+    // E2E_ONLY=E6,E12 runs just those checks (E10 always runs last), for a quick loop while editing one check.
+    const only = process.env.E2E_ONLY?.split(',');
+    for (const [name, desc, fn] of CHECKS.filter(([n]) => !only || only.includes(n) || n === 'E10')) {
       try {
+        if (await run(() => app.setting.modalEl.isConnected && (app.setting.close(), true))) await sleep(300);
         if (await run(() => !!document.querySelector('.modal-container'))) {
           await key('Escape');
           await waitClosed();

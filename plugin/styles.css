@@ -1,5 +1,7 @@
 /* Claude Code Comments: editor highlights and the comment modal. Obsidian CSS variables only. */
 
+/* Obsidian's own highlight span wraps our marks for both ==text== and {==text==} anchors (E6 measures this): clear it so
+   the kind colour shows. A user's highlight with no note has no .ccc-hl child and keeps Obsidian's colour. */
 .cm-s-obsidian span.cm-highlight:has(> .ccc-hl, > .ccc-raw) {
   background-color: transparent;
 }

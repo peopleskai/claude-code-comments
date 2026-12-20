@@ -2,8 +2,11 @@
 import { Modal, Notice, Platform } from 'obsidian';
 import type { App, Editor } from 'obsidian';
 import { insertChanges, newId, parse, serializeNote, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
-import type { Change, Note, Thread, UserKind } from '../../skill/doc-iterate/ccformat.mjs';
+import type { Change, Form, Note, Thread, UserKind } from '../../skill/doc-iterate/ccformat.mjs';
+import { enterAction, saveHint } from './keys';
 import { place } from './placement';
+import { formOf } from './settings';
+import type { Settings } from './settings';
 
 export type Target = { type: 'new'; from: number; to: number; text: string } | { type: 'edit'; id: string };
 
@@ -27,7 +30,8 @@ function apply(doc: string, changes: Change[]): string {
   return out + doc.slice(p);
 }
 
-export function planSave(doc: string, target: Target, kind: UserKind, body: string): Change[] | string {
+/** A new comment's anchor takes form; a follow-up or an edit keeps the thread's own form. */
+export function planSave(doc: string, target: Target, kind: UserKind, body: string, form: Form): Change[] | string {
   if (target.type === 'edit') {
     const t = parse(doc).threads.find((x) => x.id === target.id);
     if (!t) return 'the comment changed while this window was open';
@@ -41,7 +45,7 @@ export function planSave(doc: string, target: Target, kind: UserKind, body: stri
     if (from < 0 || doc.indexOf(target.text, from + 1) >= 0) return 'the selected text changed while this window was open';
     to = from + target.text.length;
   }
-  const p = place(doc, from, to);
+  const p = place(doc, from, to, form);
   if (!p || p.type === 'existing') return 'another comment now covers the selection';
   const id = newId(doc);
   const changes = insertChanges(doc, p, kind, body, id);
@@ -62,9 +66,9 @@ export class CommentModal extends Modal {
   private editing = false;
   private ta!: HTMLTextAreaElement;
 
-  constructor(app: App, private editor: Editor, private target: Target, lastKind: UserKind, private onKind: (k: UserKind) => void) {
+  constructor(app: App, private editor: Editor, private target: Target, private settings: Settings, private onKind: (k: UserKind) => void) {
     super(app);
-    this.kind = lastKind;
+    this.kind = settings.lastKind;
     this.shouldRestoreSelection = false;
   }
 
@@ -116,7 +120,7 @@ export class CommentModal extends Modal {
     this.ta.value = own && t ? own.body.slice(quoteOf(t, own).length) : '';
 
     const footer = contentEl.createDiv({ cls: 'ccc-footer' });
-    footer.createSpan({ cls: 'ccc-hint', text: `${Platform.isMacOS ? '⌘' : 'Ctrl'}+Enter to save · Esc to cancel` });
+    footer.createSpan({ cls: 'ccc-hint', text: saveHint(this.settings.saveKey, Platform.isMacOS) });
     const actions = footer.createDiv({ cls: 'ccc-actions' });
     if (t) actions.createEl('button', { cls: 'mod-warning ccc-remove', text: 'Remove' }).addEventListener('click', () => this.remove());
     actions.createEl('button', { text: 'Cancel' }).addEventListener('click', () => this.close());
@@ -126,9 +130,22 @@ export class CommentModal extends Modal {
     this.ta.addEventListener('input', syncSave);
     syncSave();
 
-    this.scope.register(['Mod'], 'Enter', () => {
-      this.save();
+    // Ctrl/Cmd+Enter anywhere in the window goes through the scope. It always consumes the key, even when it does
+    // nothing (None on a button, or an IME composition), so the app's own Mod+Enter hotkey never reaches the editor
+    // behind. Plain Enter counts only in the textarea, so a focused button still clicks.
+    const onEnter = (evt: KeyboardEvent): boolean => {
+      const action = enterAction(evt, this.settings.saveKey, Platform.isMacOS);
+      if (action === 'save') this.save();
+      else if (action === 'newline' && evt.target === this.ta) this.typeNewline();
+      return action === null;
+    };
+    this.scope.register(['Mod'], 'Enter', (evt) => {
+      onEnter(evt);
       return false;
+    });
+    this.ta.addEventListener('keydown', (evt) => {
+      if (evt.key !== 'Enter' || evt.ctrlKey || evt.metaKey || onEnter(evt)) return;
+      evt.preventDefault();
     });
     window.setTimeout(() => {
       this.ta.focus();
@@ -144,7 +161,15 @@ export class CommentModal extends Modal {
   private save() {
     const body = this.ta.value;
     if (!body.trim()) return;
-    if (this.commit(planSave(this.editor.getValue(), this.target, this.kind, body), body) && !this.editing) this.onKind(this.kind);
+    if (this.commit(planSave(this.editor.getValue(), this.target, this.kind, body, formOf(this.settings)), body) && !this.editing) this.onKind(this.kind);
+  }
+
+  /** A newline at the caret as if typed: one undo step, and the input event fires. */
+  private typeNewline() {
+    const ta = this.ta;
+    if (ta.ownerDocument.execCommand('insertText', false, '\n')) return;
+    ta.setRangeText('\n', ta.selectionStart, ta.selectionEnd, 'end');
+    ta.dispatchEvent(new Event('input'));
   }
 
   private remove() {

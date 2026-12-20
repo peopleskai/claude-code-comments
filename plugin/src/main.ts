@@ -2,19 +2,20 @@
 import { FileSystemAdapter, MarkdownView, Notice, Plugin, debounce } from 'obsidian';
 import type { Editor } from 'obsidian';
 import { parse } from '../../skill/doc-iterate/ccformat.mjs';
-import type { UserKind } from '../../skill/doc-iterate/ccformat.mjs';
+import type { Form } from '../../skill/doc-iterate/ccformat.mjs';
 import { commentHighlighter } from './cm6';
 import { CommentModal, planSave } from './modal';
 import type { Target } from './modal';
 import { place } from './placement';
+import { formOf, parseSettings } from './settings';
+import { CommentSettingTab } from './settings-tab';
+import type { Settings } from './settings';
 
-const USER_KINDS: readonly string[] = ['question', 'comment', 'research'];
-
-function targetAt(editor: Editor): Target | null {
+function targetAt(editor: Editor, form: Form): Target | null {
   const doc = editor.getValue();
   const from = editor.posToOffset(editor.getCursor('from'));
   const to = editor.posToOffset(editor.getCursor('to'));
-  const p = place(doc, from, to);
+  const p = place(doc, from, to, form);
   if (!p) return null;
   if (p.type === 'existing') return { type: 'edit', id: p.thread.id };
   const text = doc.slice(from, to);
@@ -22,13 +23,12 @@ function targetAt(editor: Editor): Target | null {
 }
 
 export default class ClaudeCodeComments extends Plugin {
-  private lastKind: UserKind = 'comment';
+  settings!: Settings;
   private statusEl!: HTMLElement;
 
   async onload() {
-    const data: unknown = await this.loadData();
-    const saved = (data as { lastKind?: unknown } | null)?.lastKind;
-    if (typeof saved === 'string' && USER_KINDS.includes(saved)) this.lastKind = saved as UserKind;
+    this.settings = parseSettings(await this.loadData());
+    this.addSettingTab(new CommentSettingTab(this.app, this));
 
     this.addCommand({
       id: 'add-comment',
@@ -36,7 +36,7 @@ export default class ClaudeCodeComments extends Plugin {
       icon: 'message-square-plus',
       hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'M' }],
       editorCheckCallback: (checking, editor) => {
-        const target = targetAt(editor);
+        const target = targetAt(editor, formOf(this.settings));
         if (!target) return false;
         if (!checking) this.openModal(editor, target);
         return true;
@@ -50,7 +50,7 @@ export default class ClaudeCodeComments extends Plugin {
     });
     this.registerEvent(
       this.app.workspace.on('editor-menu', (menu, editor) => {
-        const target = targetAt(editor);
+        const target = targetAt(editor, formOf(this.settings));
         if (!target) return;
         menu.addItem((item) =>
           item
@@ -72,10 +72,14 @@ export default class ClaudeCodeComments extends Plugin {
     this.app.workspace.onLayoutReady(() => this.refreshStatus());
   }
 
+  async saveSettings() {
+    await this.saveData(this.settings);
+  }
+
   private openModal(editor: Editor, target: Target) {
     const doc = editor.getValue();
     if (target.type === 'new') {
-      const refused = planSave(doc, target, 'comment', 'x');
+      const refused = planSave(doc, target, 'comment', 'x', formOf(this.settings));
       if (typeof refused === 'string') {
         new Notice(`Can't add a Claude Code comment here: ${refused}.`);
         return;
@@ -87,9 +91,9 @@ export default class ClaudeCodeComments extends Plugin {
         new Notice('The selection touches more than one Claude Code comment. Editing the first one.');
       }
     }
-    new CommentModal(this.app, editor, target, this.lastKind, (kind) => {
-      this.lastKind = kind;
-      void this.saveData({ lastKind: kind });
+    new CommentModal(this.app, editor, target, this.settings, (kind) => {
+      this.settings.lastKind = kind;
+      void this.saveSettings();
     }).open();
   }
 

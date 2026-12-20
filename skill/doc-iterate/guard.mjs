@@ -2,14 +2,17 @@
 // Each comment also owns a block (the paragraph, list item or table around its anchor, or the block above a point anchor),
 // whose literal text is free once one of its comments is resolved. The edited note passes only if every other literal
 // survives verbatim and each slot holds an allowed outcome. Inside a free block, the user's edits since the last pass
-// must survive too. Pure ESM.
-import { ITEM, NOTE, blockEnd, blockStart, col, decode, encode, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
+// must survive too. A plain anchor's "==" is ours only inside its anchor: elsewhere "==" is the user's highlight and
+// plain text, so a leftover "==" of a resolved anchor is found by where it stands or by counting. Pure ESM.
+import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
 
 /** @typedef {import('./ccformat.mjs').Thread} Thread */
+/** @typedef {import('./ccformat.mjs').Parsed} Parsed */
 /** @typedef {'same'|'replied'|'resolved'} Outcome */
 /**
- * @typedef {{kind: 'thread', t: Thread, from: number, to: number, raw: string, head: string, tail: string, fixed: string|null, fixedFrom: number, point: boolean, block: number}} ThreadSlot
+ * @typedef {{kind: 'thread', t: Thread, from: number, to: number, raw: string, head: string, tail: string, fixed: string|null, fixedFrom: number, point: boolean, plain: boolean, block: number}} ThreadSlot
  * fixed: the exact resolved text (question, research), or null for a comment, whose resolved text is free
+ * plain: the anchor marks its text with "==" (Obsidian's highlight), not CriticMarkup's "{==" and "==}"
  * @typedef {{kind: 'callouts', from: number, to: number, ids: string[], block: -1}} CalloutSlot
  * @typedef {ThreadSlot|CalloutSlot} Slot
  * @typedef {{from: number, to: number, ids: string[]}} Block raw region its comments may rewrite; overlapping regions merge
@@ -19,8 +22,8 @@ import { ITEM, NOTE, blockEnd, blockStart, col, decode, encode, mask, parse, str
  * @typedef {{j: number, q?: number, lo?: number, hi?: number}} Miss part j is not at q, or not anywhere in [lo, hi]
  * @typedef {{id: string, insertAt: number, indent: string}} ResearchTarget
  * @typedef {{line: number, col: number, beforeLine: number, expected: string, actual: string, context: string}} Mismatch
- * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], callouts: number, spans: [number, number][]} | {ok: false, mismatch: Mismatch}} MatchResult
- * spans: where each block's text sits in the edited note
+ * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], callouts: number, spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
+ * spans: where each block's text sits in the edited note. strays: a "==" left next to a resolved plain anchor's text
  * @typedef {{kind: 'insert'|'delete', from: number, to: number, text: string}} UserEdit an edit the user made since the last
  * pass, in raw checkpoint offsets. insert: the words the user added, at [from, to). delete: words the user removed from
  * somewhere in the gap [from, to] between the words left around them.
@@ -35,6 +38,8 @@ const ENDS_IN_TOKEN_START = /(?:\{(?:>>?(?:cc?)?|=)?|==?|<<?)$/;
 const CALLOUT_HEAD = /\n\n[ \t]*> \[!info\] Research: [^\n]*/y;
 const CALLOUT_LINE = /\n[ \t]*>(?: [^\n]*)?/y;
 const CONFLICT = /^(?:<{7}|>{7})(?: |$)/m;
+/** What a resolved plain anchor can leave around its text: both "==", the opening one, the closing one. */
+const STRAYS = [['==', '=='], ['==', ''], ['', '==']];
 /** Shortest prefix of an expected text that diagnose reports when the text could sit anywhere in a free range. */
 const MIN_FOUND = 4;
 const WORD = () => /[\p{L}\p{M}\p{N}_]+/gu;
@@ -104,7 +109,7 @@ export function buildPattern(before, parsed = parse(before)) {
       else regions.push({ from: blockAbove < 0 ? rm.from : blockStart(before, blockAbove, ranges), to: rm.to, ids: [t.id] });
     }
     const fixed = t.kind === 'comment' ? null : a.point ? '' : /** @type {string} */ (a.text);
-    threadSlots.push({ kind: 'thread', t, from: rm.from, to: rm.to, raw: before.slice(rm.from, rm.to), head: before.slice(rm.from, a.to), tail: before.slice(a.to, rm.to), fixed, fixedFrom: a.point ? rm.from : a.textFrom, point: a.point, block: -1 });
+    threadSlots.push({ kind: 'thread', t, from: rm.from, to: rm.to, raw: before.slice(rm.from, rm.to), head: before.slice(rm.from, a.to), tail: before.slice(a.to, rm.to), fixed, fixedFrom: a.point ? rm.from : a.textFrom, point: a.point, plain: !a.point && before[a.from] === '=', block: -1 });
   }
 
   // A region edge inside another thread's slot moves out to that slot's edge, and overlapping regions merge into one block.
@@ -263,10 +268,11 @@ function matchAfter(before, parts, blocks, after) {
     return out;
   };
 
+  /** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move */
   /** @type {Miss[]} */
   const misses = [];
   const dead = new Set();
-  /** @type {{q: number, alt?: Outcome, replies?: string[]}[]} */
+  /** @type {Move[]} */
   const choice = [];
   /** @type {number[]} where each part of the match begins */
   const start = [];
@@ -291,7 +297,7 @@ function matchAfter(before, parts, blocks, after) {
     const key = j * (N + 1) + p;
     if (dead.has(key)) return false;
     const e = parts[j];
-    /** @type {{q: number, alt?: Outcome, replies?: string[]}[]} */
+    /** @type {Move[]} */
     const moves = [];
     if (e.kind === 'lit') {
       if (freeText(e)) for (const q of freeEnds(j, p)) moves.push({ q });
@@ -299,8 +305,16 @@ function matchAfter(before, parts, blocks, after) {
     } else if (e.kind === 'callouts') {
       for (const q of calloutEnds(p)) moves.push({ q });
     } else if (gone.has(e.t.id)) {
-      if (e.fixed !== null) { if (after.startsWith(e.fixed, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' }); }
-      else for (const q of freeEnds(j, p)) if (!(e.point && endsInNewline(after, p, q))) moves.push({ q, alt: 'resolved' });
+      if (e.fixed !== null) {
+        if (after.startsWith(e.fixed, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
+        // A plain anchor's "==" left next to its text, where no free text can absorb it: the match goes on, and guard
+        // reports it as MALFORMED instead of a MISMATCH that would ask for the anchor back.
+        if (e.plain) {
+          for (const [pre, post] of STRAYS) {
+            if (after.startsWith(pre + e.fixed + post, p)) moves.push({ q: p + pre.length + e.fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + e.fixed.length });
+          }
+        }
+      } else for (const q of freeEnds(j, p)) if (!(e.point && endsInNewline(after, p, q))) moves.push({ q, alt: 'resolved' });
     } else {
       if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
       if (after.startsWith(e.head, p)) {
@@ -328,6 +342,7 @@ function matchAfter(before, parts, blocks, after) {
     /** @type {Record<string, Outcome>} */
     const outcomes = {};
     const replies = [];
+    const strays = [];
     let callouts = 0;
     parts.forEach((e, j) => {
       if (e.kind === 'callouts') callouts += 1;
@@ -335,13 +350,14 @@ function matchAfter(before, parts, blocks, after) {
       const c = choice[j];
       outcomes[e.t.id] = /** @type {Outcome} */ (c.alt);
       for (const body of c.replies ?? []) replies.push({ id: e.t.id, body });
+      if (c.stray !== undefined) strays.push({ id: e.t.id, at: c.stray });
     });
     start[parts.length] = N;
     const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return start[j < 0 ? parts.length : j]; };
     // A block runs from its first part to the first part past its end that is not its own empty literal (a callout, say).
     /** @type {[number, number][]} */
     const spans = blocks.map((b, i) => [at((e) => e.from >= b.from), at((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
-    return { ok: true, outcomes, replies, callouts, spans };
+    return { ok: true, outcomes, replies, callouts, spans, strays };
   }
   return { ok: false, mismatch: diagnose(before, parts, after, misses) };
 }
@@ -387,22 +403,52 @@ function diagnose(before, parts, after, misses) {
   };
 }
 
-/** Our markup that does not parse: parse().malformed plus orphan {==, ==} and <<} delimiters. @param {string} doc */
-function malformedMarkup(doc) {
+/** The note with code and every cc anchor blanked: the user's text, plus anything a resolve left behind. @param {string} doc @param {Parsed} parsed */
+const userText = (doc, parsed) => blank(mask(doc).text, parsed.threads.map((t) => [t.anchor.from, t.anchor.to]));
+
+/**
+ * Our markup that does not parse: parse().malformed plus orphan {==, ==} and <<} delimiters, outside the user's own
+ * CriticMarkup. A plain anchor's leftover "==" is the user's highlight syntax too, so it is found by guard instead.
+ * @param {string} doc @param {Parsed} parsed @param {string} user userText(doc, parsed)
+ */
+function malformedMarkup(doc, parsed, user) {
   const at = lineIndex(doc);
   const lines = doc.split('\n');
   const lineText = (/** @type {number} */ line) => lines[line - 1]?.trim() ?? '';
-  const out = parse(doc).malformed.map((m) => ({ ...m, key: `${m.reason}\0${lineText(m.line)}` }));
-  const blank = (/** @type {string} */ s) => s.replace(/[^\n]/g, ' ');
-  const m = mask(doc).text
-    .replace(NOTE(), blank)
-    .replace(/\{==(?:(?!\{==|==\})[^\n])*==\}/g, blank)
-    .replace(/\{>>(?:(?!<<\}|\{>>)[^\n])*<<\}/g, blank);
+  const out = parsed.malformed.map((m) => ({ ...m, key: `${m.reason}\0${lineText(m.line)}` }));
+  const spaces = (/** @type {string} */ s) => s.replace(/[^\n]/g, ' ');
+  const m = user
+    .replace(NOTE(), spaces)
+    .replace(/\{==(?:(?!\{==|==\})[^\n])*==\}/g, spaces)
+    .replace(/\{>>(?:(?!<<\}|\{>>)[^\n])*<<\}/g, spaces);
   for (const r of m.matchAll(/\{==|==\}|<<\}/g)) {
     const pos = at(/** @type {number} */ (r.index));
     const reason = `orphan ${r[0]}`;
     out.push({ ...pos, reason, key: `${reason}\0${lineText(pos.line)}` });
   }
+  return out;
+}
+
+/**
+ * MALFORMED for a "==" that a resolved plain anchor left behind (§3.1 finish step 4). Where no free text could absorb it,
+ * the match found it next to the anchor's text. In a resolved comment's block, it shows as more "==" outside code and cc
+ * anchors than the block's checkpoint text had: the user's own highlights keep their count, and a rewrite adds none.
+ * @param {string} userBefore @param {string} userAfter userText of each side @param {Block[]} blocks
+ * @param {{outcomes: Record<string, Outcome>, spans: [number, number][], strays: {id: string, at: number}[]}} match
+ * @returns {Problem[]}
+ */
+function strayHighlights(userBefore, userAfter, blocks, { outcomes, spans, strays }) {
+  const at = lineIndex(userAfter);
+  /** @type {Problem[]} */
+  const out = strays.map((s) => ({ code: 'MALFORMED', ...at(s.at), message: `a == is left next to the text of resolved cc-${s.id}` }));
+  const eqs = (/** @type {string} */ s, /** @type {number} */ from, /** @type {number} */ to) => [...s.slice(from, to).matchAll(/==/g)].map((m) => from + /** @type {number} */ (m.index));
+  blocks.forEach((b, i) => {
+    const id = b.ids.find((x) => outcomes[x] === 'resolved');
+    const [p, q] = spans[i];
+    if (!id || strays.some((s) => p <= s.at && s.at < q)) return;
+    const was = eqs(userBefore, b.from, b.to).length, now = eqs(userAfter, p, q);
+    if (now.length > was) out.push({ code: 'MALFORMED', ...at(now[was]), message: `the block of cc-${id} has ${now.length} == outside comment anchors where the checkpoint had ${was}: a resolved anchor left its ==, or the rewrite added a highlight` });
+  });
   return out;
 }
 
@@ -546,14 +592,15 @@ function lostEdits(before, after, { slots, blocks }, outcomes, spans, edits) {
  * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[], callouts: number}}
  */
 export function guard(before, after, edits = []) {
-  const parsed = parse(before);
+  const parsed = parse(before), parsedAfter = parse(after);
+  const userBefore = userText(before, parsed), userAfter = userText(after, parsedAfter);
   /** @type {Problem[]} */
   const problems = [];
   const c = CONFLICT.exec(after);
   if (c) problems.push({ code: 'CONFLICT', line: lineIndex(after)(c.index).line, message: 'conflict markers in the note' });
   const seen = new Map();
-  for (const m of malformedMarkup(before)) seen.set(m.key, (seen.get(m.key) ?? 0) + 1);
-  for (const m of malformedMarkup(after)) {
+  for (const m of malformedMarkup(before, parsed, userBefore)) seen.set(m.key, (seen.get(m.key) ?? 0) + 1);
+  for (const m of malformedMarkup(after, parsedAfter, userAfter)) {
     const k = seen.get(m.key) ?? 0;
     if (k) seen.set(m.key, k - 1);
     else problems.push({ code: 'MALFORMED', line: m.line, col: m.col, message: m.reason });
@@ -570,7 +617,7 @@ export function guard(before, after, edits = []) {
     if (t.status === 'open' && t.outcome === 'same') problems.push({ code: 'UNADDRESSED', id: t.id, message: `cc-${t.id} (${t.kind}) is still open` });
     if (t.status === 'waiting' && t.outcome !== 'same') problems.push({ code: 'WAITING_TOUCHED', id: t.id, message: `cc-${t.id} waits on the user but was ${t.outcome}` });
   }
-  problems.push(...lostEdits(before, after, pattern, r.outcomes, r.spans, edits));
+  problems.push(...strayHighlights(userBefore, userAfter, pattern.blocks, r), ...lostEdits(before, after, pattern, r.outcomes, r.spans, edits));
   for (const rep of r.replies) {
     if (encode(decode(rep.body)) !== rep.body) problems.push({ code: 'BADREPLY', id: rep.id, message: `cc-${rep.id} reply body is not encoded; use the encode command: ${JSON.stringify(rep.body.slice(0, 60))}` });
   }
