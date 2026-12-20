@@ -1,7 +1,7 @@
 // U1-U4 (DESIGN §4): encoding, parsing, malformed input and masking in ccformat, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decode, encode, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';
+import { blockEnd, blockStart, decode, encode, mask, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';
 import { DELIMS, FORMS, inForm } from './forms.mjs';
 
 const rng = (seed) => () => ((seed = (seed + 0x6d2b79f5) | 0), (((seed ^ (seed >>> 15)) * (1 | seed)) >>> 0) / 2 ** 32);
@@ -132,6 +132,60 @@ for (const form of FORMS) {
     assert.deepEqual(threads.map((t) => t.id), ['real']);
   });
 }
+
+test('F mask returns disjoint ranges, so a fence inside %% or an indented line inside $$ keeps every offset', () => {
+  const p17 = 'Intro paragraph.\n\n%% TODO later, keep this snippet:\n```js\nconst x = 1;\n```\n%%\n\nWhy ==three phases=={>>cc-a1b2 question: why not two?<<} here.\n\nSecond ==para=={>>cc-c3d4 comment: tighten<<} here too.\n';
+  const min2 = '$$\n\n    w\n{>>cc-a1b2 question: <<}$$';
+  for (const doc of [p17, min2, 'a $$\n    x\n```\ny\n```\n$$ b ==c=={>>cc-e5f6 comment: d<<}']) {
+    const { text, ranges } = mask(doc);
+    assert.equal(text.length, doc.length, JSON.stringify(doc));
+    for (let i = 1; i < ranges.length; i++) assert.ok(ranges[i - 1][1] <= ranges[i][0], `overlap in ${JSON.stringify(ranges)}`);
+    const s = strip(doc);
+    assert.equal(s.map.length, s.text.length + 1, JSON.stringify(doc));
+  }
+  const { threads } = parse(p17);
+  assert.deepEqual(threads.map((t) => [t.id, p17.slice(t.anchor.from, t.anchor.to)]), [['a1b2', '==three phases=={>>cc-a1b2 question: why not two?<<}'], ['c3d4', '==para=={>>cc-c3d4 comment: tighten<<}']]);
+});
+
+test('N a CRLF note masks its fences and frontmatter like the LF note', () => {
+  for (const lf of [
+    '```js\nlet a = 1;\n```\n\nSee ==this=={>>cc-ab12 comment: fix<<} now.\n',
+    '---\ntitle: x\n---\nSee ==this=={>>cc-ab12 comment: fix<<} now.\n',
+    '---\ntitle: ==x=={>>cc-ab12 comment: fix<<}\n---\n',
+    '~~~\n==x=={>>cc-ab12 comment: fix<<}\n~~~ \nAfter.\n',
+  ]) {
+    const crlf = lf.replace(/\n/g, '\r\n');
+    assert.deepEqual(parse(crlf).threads.map((t) => t.id), parse(lf).threads.map((t) => t.id), JSON.stringify(crlf));
+    assert.equal(strip(crlf).text, strip(lf).text.replace(/\n/g, '\r\n'), JSON.stringify(crlf));
+  }
+});
+
+test('Q a fence opened after a list marker or > is masked, and ends with its container', () => {
+  const note = '==text=={>>cc-k7f3 comment: body<<}';
+  for (const doc of [`- \`\`\`js\n  ${note}\n  \`\`\``, `1. ~~~\n   ${note}\n   ~~~`, `> \`\`\`\n> ${note}\n> \`\`\``, `> [!note]\n> \`\`\`\n> ${note}\n> \`\`\``, `- > \`\`\`\n  > ${note}\n  > \`\`\``]) {
+    assert.deepEqual(parse(doc), { threads: [], malformed: [] }, doc);
+  }
+  // A quote or list item that ends closes its fence: the note after it is live.
+  for (const doc of [`> \`\`\`\n> code\n\nReal ${note}`, `- \`\`\`\n  code\nReal ${note}`]) {
+    assert.deepEqual(parse(doc).threads.map((t) => t.id), ['k7f3'], doc);
+  }
+  // A "> ```" line inside a top-level fence is code, not its close.
+  assert.deepEqual(parse(`\`\`\`md\n> \`\`\`\n${note}\n\`\`\``), { threads: [], malformed: [] });
+  // The list item a fence opens on stays open: its 4-space paragraph after a blank line is text, not indented code.
+  assert.deepEqual(parse(`- \`\`\`\n  code\n  \`\`\`\n\n    Real ${note}`).threads.map((t) => t.id), ['k7f3']);
+});
+
+test('D blockEnd and blockStart stop where a quote or callout meets a paragraph', () => {
+  const doc = 'We leave ==early=={>>cc-k7f3 comment: say what time<<}.\n> [!warning] My note\n> Never book the 7:10 train.\n\nNext paragraph.\n';
+  const first = doc.indexOf('\n');
+  assert.equal(blockEnd(doc, doc.indexOf('early')), first);
+  assert.equal(blockStart(doc, doc.indexOf('Never')), first + 1);
+  assert.equal(blockEnd(doc, doc.indexOf('Never')), doc.indexOf('\n\nNext'));
+  const lazy = '> quoted line\nplain line\n\nNext';
+  assert.equal(blockEnd(lazy, 2), lazy.indexOf('\nplain'));
+  assert.equal(blockStart(lazy, lazy.indexOf('plain')), lazy.indexOf('plain'));
+  assert.equal(blockEnd(lazy, lazy.indexOf('plain')), lazy.indexOf('\n\nNext'));
+});
 
 test('U2 one note can hold both forms', () => {
   const doc = 'A ==plain=={>>cc-aaaa comment: x<<} and {==critic==}{>>cc-bbbb question: y<<} and {==theirs==}{>>a user note<<}.';

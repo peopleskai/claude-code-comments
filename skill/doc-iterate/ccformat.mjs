@@ -24,9 +24,15 @@ export const NOTE = () => /\{>>cc-([a-z0-9]{4}) (question|comment|research|reply
 /** Groups: 1 CriticMarkup text, 2 plain text, 3 the notes. */
 export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n])+)==)?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
 export const LOOSE = () => /\{>>cc-/g;
-export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|$)/;
-export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-const STARTER = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|`{3,}|~{3,})|^ {0,3}#{1,6}(?:[ \t]|$)/;
+// Line regexes run on lines split at "\n", so a CRLF line still ends in "\r": every "$" here allows one.
+export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|\r?$)/;
+export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
+const STARTER = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)|`{3,}|~{3,})|^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
+/** A fence line, opened after any quote markers and list markers. Groups: 1 the container prefix, 2 the fence. */
+const FENCE = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(`{3,}|~{3,})/;
+const QUOTE_LINE = /^[ \t]*>/;
+/** How many blockquotes a line is in. @param {string} line */
+const depth = (line) => (/^(?:[ \t]*>)*/.exec(line)?.[0].match(/>/g) ?? []).length;
 
 /** @type {Record<string, string>} */
 const ENC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '%': '&#37;', $: '&#36;', '[': '&#91;', ']': '&#93;', '=': '&#61;', '~': '&#126;', '|': '&#124;', '`': '&#96;', '\n': '<br>' };
@@ -53,7 +59,7 @@ export const col = (ws) => {
 };
 
 /**
- * Masks frontmatter, fenced code (any indent), indented code, inline code, $$ and %% blocks.
+ * Masks frontmatter, fenced code (any indent, or after quote and list markers), indented code, inline code, $$ and %% blocks.
  * @param {string} doc
  * @returns {{text: string, ranges: [number, number][]}} text has every masked char except "\n" replaced by a space
  */
@@ -65,9 +71,9 @@ export function mask(doc) {
   for (let i = 0, o = 0; i < lines.length; o += lines[i].length + 1, i++) starts.push(o);
   const end = (/** @type {number} */ j) => starts[j] + lines[j].length;
   let i = 0;
-  if (/^---[ \t]*$/.test(lines[0])) {
+  if (/^---[ \t]*\r?$/.test(lines[0])) {
     for (let j = 1; j < lines.length; j++) {
-      if (/^(---|\.\.\.)[ \t]*$/.test(lines[j])) { ranges.push([0, end(j)]); i = j + 1; break; }
+      if (/^(---|\.\.\.)[ \t]*\r?$/.test(lines[j])) { ranges.push([0, end(j)]); i = j + 1; break; }
     }
   }
   /** @type {number[]} content columns of the open list items */
@@ -80,14 +86,19 @@ export function mask(doc) {
     const item = ITEM.exec(line);
     if (item || prevBlank) while (stack.length && stack[stack.length - 1] > w) stack.pop();
     const base = stack.length ? stack[stack.length - 1] : 0;
-    const fence = /^[ \t]*(`{3,}|~{3,})/.exec(line);
-    if (fence && !(fence[1][0] === '`' && line.slice(fence[0].length).includes('`'))) {
-      const close = new RegExp(`^[ \\t]*${fence[1][0]}{${fence[1].length},}[ \\t]*$`);
+    const fence = FENCE.exec(line);
+    if (fence && !(fence[2][0] === '`' && line.slice(fence[0].length).includes('`'))) {
+      // A fence opened in a quote closes at the same depth and ends with the quote; one opened on a list-marker line
+      // ends with its list item: a non-blank line indented less than the item's content.
+      const q = (fence[1].match(/>/g) ?? []).length, content = !q && fence[1].trim() ? col(fence[1]) : 0;
+      const close = new RegExp(`^(?:[ \\t]*>){${q}}[ \\t]*${fence[2][0]}{${fence[2].length},}[ \\t]*\\r?$`);
+      const inside = (/** @type {string} */ l) => (q ? depth(l) >= q : !content || !l.trim() || col(/^[ \t]*/.exec(l)?.[0] ?? '') >= content);
       let j = i + 1;
-      while (j < lines.length && !close.test(lines[j])) j++;
-      j = Math.min(j, lines.length - 1);
-      ranges.push([starts[i], end(j)]);
-      i = j;
+      while (j < lines.length && inside(lines[j]) && !close.test(lines[j])) j++;
+      const last = j < lines.length && inside(lines[j]) ? j : j - 1;
+      ranges.push([starts[i], end(last)]);
+      if (content) stack.push(content);
+      i = last;
       prevBlank = prevCode = false;
       continue;
     }
@@ -117,8 +128,15 @@ export function mask(doc) {
     }
     if (close > 0) { ranges.push([m.index, close]); re.lastIndex = close; }
   }
-  ranges.sort((a, b) => a[0] - b[0]);
-  return { text: blank(doc, ranges), ranges };
+  // A %% or $$ span can hold a block range (a fence, an indented line): merge them, so the ranges are disjoint.
+  /** @type {[number, number][]} */
+  const merged = [];
+  for (const r of ranges.sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] < last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([r[0], r[1]]);
+  }
+  return { text: blank(doc, merged), ranges: merged };
 }
 
 /** doc with every char of the ranges except "\n" replaced by a space. @param {string} doc @param {[number, number][]} ranges disjoint */
@@ -193,7 +211,7 @@ function removal(doc, a) {
   if (a.pointFrom !== undefined) return { from: a.pointFrom, to: a.to };
   const ls = doc.lastIndexOf('\n', a.from - 1) + 1, le = doc.indexOf('\n', a.to);
   const e = le < 0 ? doc.length : le;
-  if (/^[ \t]*$/.test(doc.slice(ls, a.from) + doc.slice(a.to, e))) return le >= 0 ? { from: ls, to: le + 1 } : { from: Math.max(ls - 1, 0), to: e };
+  if (/^[ \t]*\r?$/.test(doc.slice(ls, a.from) + doc.slice(a.to, e))) return le >= 0 ? { from: ls, to: le + 1 } : { from: Math.max(ls - 1, 0), to: e };
   return { from: a.from, to: a.to };
 }
 
@@ -262,6 +280,7 @@ export function threadRemoveChanges(doc, t) {
 
 /**
  * Offset of the end of the last line of the block (paragraph, list item, table, fence or other masked block, heading line) holding offset.
+ * Quote lines and the lines right next to them that are not quoted are separate blocks.
  * @param {string} doc @param {number} offset @param {[number, number][]} [ranges] mask(doc).ranges, when the caller has them
  */
 export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
@@ -272,8 +291,8 @@ export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
   if (r) return lineEnd(r[1]);
   if (!doc.slice(ls, le).trim()) return le;
   while (le < doc.length) {
-    const ns = le + 1, ne = lineEnd(ns), next = doc.slice(ns, ne);
-    if (!next.trim() || HEADING.test(doc.slice(ls, le)) || STARTER.test(next) || multi(ns, ne)) break;
+    const ns = le + 1, ne = lineEnd(ns), next = doc.slice(ns, ne), cur = doc.slice(ls, le);
+    if (!next.trim() || HEADING.test(cur) || STARTER.test(next) || multi(ns, ne) || QUOTE_LINE.test(cur) !== QUOTE_LINE.test(next)) break;
     ls = ns;
     le = ne;
   }
@@ -294,7 +313,7 @@ export function blockStart(doc, offset, ranges = mask(doc).ranges) {
   if (!doc.slice(ls, le).trim()) return ls;
   while (ls > 0 && !STARTER.test(doc.slice(ls, le))) {
     const pe = ls - 1, ps = lineStart(pe), prev = doc.slice(ps, pe);
-    if (!prev.trim() || HEADING.test(prev) || multi(ps, pe)) break;
+    if (!prev.trim() || HEADING.test(prev) || multi(ps, pe) || QUOTE_LINE.test(prev) !== QUOTE_LINE.test(doc.slice(ls, le))) break;
     ls = ps;
     le = pe;
   }

@@ -1,4 +1,5 @@
-// plugin.cdp.mjs: E1-E12 (DESIGN §4) plus X1-X3 (refusal, re-locate/abort, point-anchor edit) against a real, isolated Obsidian driven over CDP with trusted input.
+// plugin.cdp.mjs: E1-E13 (DESIGN §4), X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (the interrogate
+// round's root causes T-X, DESIGN §8) against a real, isolated Obsidian driven over CDP with trusted input.
 // usage: node test/e2e/plugin.cdp.mjs   (Windows, Obsidian installed in %LOCALAPPDATA%\Programs\Obsidian)
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,6 +29,14 @@ const FIXTURES = {
   'X1.md': 'Intro para.\n\n```js\nlet open = 1;\nstill code\n',
   'X2.md': 'Alpha beta gamma.\n\nDelta epsilon.\n',
   'X3.md': '# Title words\n\nBody.\n',
+  'RT-hr.md': '# Title\n---\nBody\n',
+  'RT-ol.md': '# Steps\n2. two\n3. three\n',
+  'RT-table-src.md': '# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n',
+  'RT-table-lp.md': '# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n',
+  'RU.md': 'Intro.\n\n| col a | col b |\n|---|---|\n| alpha word | beta two |\n\nAfter.\n',
+  'RV.md': 'Open C:\\Users now and ==hl1== x\n\nPath C:\\dir\\ and ==hl2== y\n\nSome **bold** and ==hl3== end\n\nKeep **strong** plus ==hl4== too\n',
+  'RW.md': 'Say this word ==alpha=={>>cc-aaaa comment: one<<}, then more words.\n',
+  'RX.md': '# Say "hi"] now\n\nBody.\n',
 };
 
 class Fail extends Error {}
@@ -271,6 +280,23 @@ async function main() {
       await waitClosed();
       await save();
     };
+    // The active note's blocks and highlights as Reading view renders them; it returns to Live Preview.
+    const structure = async () => {
+      await setMode('preview', false);
+      const r = await run(() => {
+        const el = document.querySelector('.workspace-leaf.mod-active .markdown-reading-view');
+        return {
+          hr: el.querySelectorAll('hr').length,
+          headings: [...el.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((h) => `${h.tagName} ${h.textContent}`),
+          ol: el.querySelectorAll('ol > li').length,
+          ul: el.querySelectorAll('ul > li').length,
+          cells: [...el.querySelectorAll('table tr')].map((tr) => tr.querySelectorAll('th, td').length),
+          marks: [...el.querySelectorAll('mark')].map((m) => m.textContent),
+        };
+      });
+      await setMode('source', false);
+      return r;
+    };
 
     await waitFor(() => run(() => typeof app !== 'undefined' && !!app.workspace?.layoutReady), 30000, 'the vault to open');
     ok(!(await run(() => !!document.querySelector('.modal-container'))), 'a dialog is open on a vault without plugins');
@@ -368,7 +394,7 @@ async function main() {
         ok(show(cells) === '[2,2,2]', `Reading view table cells per row ${show(cells)}`);
         return file;
       }],
-      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source, our colour over Obsidian\'s highlight in both forms; a table-cell comment keeps the cell count', async () => {
+      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source, our colour over Obsidian\'s highlight in both forms; a table-cell comment goes after the table and keeps the cell count', async () => {
         // Each of our highlights: its text, its own background, the background of any Obsidian highlight span around or
         // inside it (must be transparent so ours shows), and the character shown just before it.
         const decor = () => run(() => {
@@ -405,7 +431,8 @@ async function main() {
         ok(plain && !plain.shownBefore.includes('{'), `the plain anchor shows a brace before its text in Live Preview: ${show(plain)}`);
         ok(lp.nativeOnUserHighlight > 0, `the user's own ==highlight== is not an Obsidian highlight in Live Preview: ${show(lp)}`);
         await addComment('gamma', 'cell note');
-        ok(/\| ==gamma==\{>>cc-[a-z0-9]{4} [a-z]+: cell note<<\} \| delta \|/.test(disk('E6.md')), `disk ${show(disk('E6.md'))}`);
+        ok(/\n\| gamma \| delta \|\n\n\{>>cc-[a-z0-9]{4} [a-z]+: &#91;on "gamma"&#93; cell note<<\}\n\nAfter the table\./.test(disk('E6.md')), `disk ${show(disk('E6.md'))}`);
+        ok(strip(disk('E6.md')).text === strip(FIXTURES['E6.md']).text, `strip(disk) differs from strip(fixture): ${show(disk('E6.md'))}`);
         await setMode('source', false);
         await select('After the table', 0);
         await sleep(300);
@@ -585,6 +612,132 @@ async function main() {
         await waitClosed();
         await save();
         ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; second body<<}\n\nBody.\n`, `edited ${show(disk('X3.md'))}`);
+        return file;
+      }],
+      ['RT', 'a point anchor never runs into the next line: a heading right above a rule, a "2." list or a table keeps them (Live Preview and Source)', async () => {
+        for (const [f, sourceMode] of [['RT-hr.md', false], ['RT-ol.md', false], ['RT-table-src.md', true], ['RT-table-lp.md', false]]) {
+          const orig = FIXTURES[f];
+          await openNote(f);
+          const before = await structure();
+          if (sourceMode) ok(await setMode('source', true) === 'source', 'could not switch to Source mode');
+          await addComment(/^# (\S+)/.exec(orig)[1], 'why?');
+          await sleep(300);
+          await save();
+          const text = disk(f);
+          const t = parse(text).threads[0];
+          ok(t?.anchor.point && t.anchor.pointFrom !== undefined, `${f}: not a point anchor in its own paragraph: ${show(text)}`);
+          ok(strip(text).text === orig, `${f}: strip(disk) differs from the original: ${show(text)}`);
+          const after = await structure();
+          ok(show(after) === show(before), `${f}: Reading view before ${show(before)}, after ${show(after)}`);
+        }
+        return shot('RT');
+      }],
+      ['RU', 'Live Preview: a comment on a word in a table cell goes after the table, so the table editor leaves the table as it was', async () => {
+        await openNote('RU.md');
+        await select('After.', 0);
+        await sleep(400);
+        const cell = await run(() => {
+          const td = [...document.querySelectorAll('.workspace-leaf.mod-active .cm-content table td')].find((t) => t.textContent.includes('alpha'));
+          const r = td.getBoundingClientRect();
+          return { x: r.left + 10, y: r.top + r.height / 2 };
+        });
+        await mouse(cell);
+        await sleep(400);
+        const before = await run(() => app.workspace.activeEditor.editor.getValue());
+        await run(() => {
+          const ed = app.workspace.activeEditor.editor;
+          const i = ed.getValue().indexOf('word');
+          ed.setSelection(ed.offsetToPos(i), ed.offsetToPos(i + 4));
+          return true;
+        });
+        await key('M', CTRL | SHIFT);
+        await waitModal();
+        await type('cell q');
+        await key('Enter', CTRL);
+        await waitClosed();
+        await sleep(400);
+        await save();
+        // Leave the table with a trusted click, as a user would: a table cell editor left open by a programmatic selection
+        // later writes its cell into whatever note the leaf shows.
+        await select('After.', 0);
+        await mouse(await selectionPoint());
+        await sleep(300);
+        ok(await run(() => !document.activeElement?.closest('table')), 'the focus is still in the table');
+        const text = disk('RU.md');
+        ok(parse(text).threads[0]?.anchor.point && /\| alpha word +\| beta two +\|\n\n\{>>cc-/.test(text), `not a point anchor after the table: ${show(text)}`);
+        ok(strip(text).text === before, `strip(disk) ${show(strip(text).text)} differs from the buffer before the comment ${show(before)}`);
+        const cells = await run(() => [...document.querySelectorAll('.workspace-leaf.mod-active .cm-content table tr')].map((tr) => tr.querySelectorAll('th, td').length));
+        ok(show(cells) === '[2,2]', `Live Preview cells per row ${show(cells)}`);
+        return shot('RU');
+      }],
+      ['RV', 'plain ==: an escaped opener or closer, or a selection across an unbalanced **, gets a point anchor, so the user\'s highlights and ours all pair', async () => {
+        await openNote('RV.md');
+        for (const needle of ['Users', 'C:\\dir\\', 'bold** and', 'plus']) await addComment(needle, 'why?');
+        const text = disk('RV.md');
+        const kinds = parse(text).threads.map((t) => (t.anchor.point ? 'point' : t.anchor.text));
+        ok(show(kinds) === show(['point', 'point', 'point', 'plus']), `anchors ${show(kinds)}: ${show(text)}`);
+        ok(strip(text).text === FIXTURES['RV.md'], `strip(disk) differs from the original: ${show(text)}`);
+        const want = ['hl1', 'hl2', 'hl3', 'plus', 'hl4'];
+        const lp = await run(() => {
+          const ed = app.workspace.activeEditor.editor;
+          ed.setCursor(ed.offsetToPos(ed.getValue().length));
+          return new Promise((done) => setTimeout(() => {
+            // Runs of highlighted text in document order, without the == that Live Preview shows on the cursor's line.
+            const runs = [];
+            let cur = '';
+            const walk = document.createTreeWalker(document.querySelector('.workspace-leaf.mod-active .cm-content'), NodeFilter.SHOW_TEXT);
+            for (let n; (n = walk.nextNode()); ) {
+              if (n.parentElement.closest('.cm-highlight') && !n.parentElement.closest('.cm-formatting')) cur += n.textContent;
+              else if (cur) (runs.push(cur), (cur = ''));
+            }
+            if (cur) runs.push(cur);
+            done(runs);
+          }, 300));
+        });
+        const file = await shot('RV');
+        const reading = (await structure()).marks;
+        ok(show(lp) === show(want), `Live Preview highlights ${show(lp)}, want ${show(want)}`);
+        ok(show(reading) === show(want), `Reading view <mark>s ${show(reading)}, want ${show(want)}`);
+        return file;
+      }],
+      ['RW', 'a selection that only touches an anchor starts a new comment; a bare cursor touching it opens the anchor', async () => {
+        await openNote('RW.md');
+        for (const needle of ['this word ', ', then more']) {
+          await select(needle);
+          await key('M', CTRL | SHIFT);
+          const m = await waitModal();
+          ok(m.title === 'Claude Code comment' && m.quote === needle.trim() && m.value === '', `${show(needle)}: modal ${show(m)}`);
+          await key('Escape');
+          await waitClosed();
+        }
+        await select('<<}', 3);
+        await key('M', CTRL | SHIFT);
+        const e = await waitModal();
+        ok(e.title === 'Edit Claude Code comment' && e.value === 'one', `cursor touching the anchor: modal ${show(e)}`);
+        const file = await shot('RW');
+        await key('Escape');
+        await waitClosed();
+        await save();
+        ok(disk('RW.md') === FIXTURES['RW.md'], `the note changed: ${show(disk('RW.md'))}`);
+        return file;
+      }],
+      ['RX', 'a point quote holding "] reads back whole: the edit modal shows the quote and the body apart, and an edit keeps the quote', async () => {
+        await openNote('RX.md');
+        await addComment('Say "hi"] now', 'why?');
+        const body = () => parse(disk('RX.md')).threads[0]?.anchor.notes[0].body;
+        ok(body() === '[on "Say \\"hi\\"] now"] why?', `body ${show(body())}: ${show(disk('RX.md'))}`);
+        await select('{>>cc-', 3);
+        await key('M', CTRL | SHIFT);
+        const m = await waitModal();
+        ok(m.quote === 'Say "hi"] now' && m.value === 'why?', `edit modal ${show(m)}`);
+        await key('a', CTRL);
+        await type('why not?');
+        const file = await shot('RX');
+        await key('Enter', CTRL);
+        await waitClosed();
+        await save();
+        ok(body() === '[on "Say \\"hi\\"] now"] why not?', `edited body ${show(body())}`);
+        ok(strip(disk('RX.md')).text === FIXTURES['RX.md'], `strip(disk) differs from the original: ${show(disk('RX.md'))}`);
         return file;
       }],
       ['E11', 'Save comment with: per setting, trusted Enter, Shift+Enter and Ctrl+Enter save or type a newline as set, IME Enter never saves, the hint follows', async () => {

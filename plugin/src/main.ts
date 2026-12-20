@@ -6,7 +6,7 @@ import type { Form } from '../../skill/doc-iterate/ccformat.mjs';
 import { commentHighlighter } from './cm6';
 import { CommentModal, planRemove, planSave } from './modal';
 import type { Target } from './modal';
-import { place } from './placement';
+import { hits, place } from './placement';
 import { formOf, parseSettings } from './settings';
 import { CommentSettingTab } from './settings-tab';
 import type { Settings } from './settings';
@@ -107,8 +107,8 @@ export default class ClaudeCodeComments extends Plugin {
     } else {
       const from = editor.posToOffset(editor.getCursor('from'));
       const to = editor.posToOffset(editor.getCursor('to'));
-      if (parse(doc).threads.filter((t) => from <= t.anchor.to && to >= t.anchor.from).length > 1) {
-        new Notice('The selection touches more than one Claude Code comment. Editing the first one.');
+      if (hits(parse(doc).threads, from, to).length > 1) {
+        new Notice('The selection covers more than one Claude Code comment. Editing the first one.');
       }
     }
     new CommentModal(this.app, editor, target, this.settings, (kind) => {

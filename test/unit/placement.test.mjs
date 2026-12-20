@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { anchorRaw, blockStart, decode, insertChanges, mask, newId, parse, removeString, serializeNote, strip, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
-import { place } from '../../plugin/src/placement.ts';
+import { place, splitQuote } from '../../plugin/src/placement.ts';
 import { DELIMS, FORMS, inForm } from './forms.mjs';
 
 const rng = (seed) => () => ((seed = (seed + 0x6d2b79f5) | 0), (((seed ^ (seed >>> 15)) * (1 | seed)) >>> 0) / 2 ** 32);
@@ -42,11 +42,11 @@ for (const form of FORMS) test(`U5 placement: each §1.3 row and named case (${f
     ['setext', 'Big Title\n=========\n\nBody', 'Title', '=========', ''],
     ['embed line', '![[diagram.png]]\n\nText', 'diagram', '![[diagram.png]]', ''],
     ['two table cells', '| a | b |\n|---|---|\n| one | two |\n\nAfter', 'one | two', '| one | two |', ''],
-    ['nested-list fence', fenced, 'let x', fenced.slice(0, fenced.lastIndexOf('```') + 3), '    '],
-    ['inside a wikilink', '- see [[Some Note]] here\n- next', 'Note]] he', '- see [[Some Note]] here', '  '],
+    ['nested-list fence, then the next item', fenced, 'let x', '- next', '  '],
+    ['inside a wikilink, then the next item', '- see [[Some Note]] here\n- next', 'Note]] he', '- next', '  '],
     ['inside inline code', 'Run `npm test` now.\nSame para.\n\nNext', 'test` now', 'Same para.', ''],
     ['multi-line', 'First line\nsecond line\n\nNext para', 'line\nsecond', 'second line', ''],
-    ['frontmatter', '---\ntags: [a]\n---\nBody', 'tags', '---\ntags: [a]\n---', ''],
+    ['frontmatter, then a paragraph', '---\ntags: [a]\n---\nBody', 'tags', 'Body', ''],
     ['contains CriticMarkup', 'Keep {++this++} text', 'Keep {++this', 'Keep {++this++} text', ''],
     ['table delimiter row', '| a | b |\n|:---|---:|\n| 1 | 2 |', ':---', '| 1 | 2 |', ''],
   ];
@@ -83,6 +83,195 @@ for (const form of FORMS) test(`U5 placement: each §1.3 row and named case (${f
   assert.equal(place(doc, ...span(doc, `door${close}{>>cc-k7f3 comment: tenser<<} and ${open}left`), form).thread.id, 'k7f3', 'two anchors hit: the first');
   assert.equal(place(doc, doc.indexOf('slowly'), doc.indexOf('slowly'), form).thread.id, 'k7f3', 'no selection, cursor in an anchor');
   assert.equal(place(doc, 2, 2, form), null, 'no selection, cursor outside every anchor');
+});
+
+// The interrogate round's root causes (DESIGN §8), one test each, from their repros.
+const added = (doc, sel, form, kind = 'comment', body = 'x') => {
+  const p = place(doc, ...span(doc, sel), form);
+  return { p, out: p && p.type !== 'existing' ? apply(doc, insertChanges(doc, p, kind, body, 'ab12')) : null };
+};
+const isPoint = (p) => p?.type === 'point';
+
+test('N CRLF: a CRLF note gets the same placement as the LF note', () => {
+  const cases = [
+    ['frontmatter', '---\ntitle: My Title\ntags: [a, b]\n---\nBody after fm.', 'My Title'],
+    ['fence', '```js\nlet a = 1;\n```\n\ntext after fence', 'let a'],
+    ['text after a fence', '```js\nlet a = 1;\n```\n\ntext after fence', 'text after'],
+    ['table delimiter', '| a | b |\n|:--|--:|\n| one | two |', ':--'],
+    ['setext', 'Setext Title\n============\n\nBody', 'Setext'],
+    ['embed', '![[img.png]]\n\nBody', 'img.png'],
+    ['block id', 'A claim worth checking ^blk1\n\nNext', 'A claim worth checking ^blk1'],
+    ['thematic break', 'Para.\n\n***\n\nNext', '***'],
+  ];
+  for (const form of FORMS) for (const [name, lf, sel] of cases) {
+    const crlf = lf.replace(/\n/g, '\r\n');
+    const a = place(lf, ...span(lf, sel), form), b = place(crlf, ...span(crlf, sel), form);
+    assert.equal(b?.type, a?.type, `${name} (${form})`);
+    if (a?.type === 'inline') assert.equal(crlf.slice(b.from, b.to), lf.slice(a.from, a.to), `${name} (${form})`);
+  }
+});
+
+test('O a thematic break gets a point anchor', () => {
+  for (const form of FORMS) for (const hr of ['---', '***', '___', '- - -', '* * *', ' _ _ _ ', '- ---', '> ***']) {
+    const doc = `Para one.\n\n${hr}\n\nPara two.`;
+    const { p, out } = added(doc, hr.trim(), form);
+    assert.ok(isPoint(p), `${JSON.stringify(hr)} (${form}): ${JSON.stringify(out)}`);
+    assert.equal(p.indent, '', `${JSON.stringify(hr)} (${form}) indent`);
+    assert.equal(strip(out).text, doc);
+  }
+});
+
+test('P any number of > and list-marker prefixes are stripped before the heading and table checks', () => {
+  for (const form of FORMS) {
+    const inline = [
+      ['- > quoted text here\n- next', '> quoted text here', 'quoted text here'],
+      ['1. - nested item\n2. next', '- nested item', 'nested item'],
+      ['- [ ] > q text', '> q text', 'q text'],
+      ['> - [x] > deep text', '- [x] > deep text', 'deep text'],
+    ];
+    for (const [doc, sel, want] of inline) assert.deepEqual(place(doc, ...span(doc, sel), form), { type: 'inline', from: span(doc, want)[0], to: span(doc, want)[1], form }, doc);
+    const point = [
+      ['- # Item Title\n- next', '# Item Title'],
+      ['- # Item Title\n- next', 'Item'],
+      ['> # Quoted Title\n> body', '# Quoted Title'],
+      ['> # Quoted Title\n> body', 'Quoted'],
+      ['1. # Title\n', 'Title'],
+      ['> - ## Deep\n', 'Deep'],
+      ['> | a | b |\n> |---|---|\n> | 1 | 2 |', '|---|---|'],
+      ['> Title\n> =====\n', 'Title'],
+      ['- ![[img.png]]\n', 'img'],
+    ];
+    for (const [doc, sel] of point) assert.ok(isPoint(added(doc, sel, form).p), `${JSON.stringify(doc)} ${sel} (${form})`);
+  }
+});
+
+test('Q a selection in a fence opened on a list-marker or > line gets a point anchor outside the code', () => {
+  for (const form of FORMS) for (const [doc, sel] of [['- ```js\n  let a;\n  ```\n', 'let a'], ['> ```js\n> let a = 1;\n> ```\n\nafter', 'let a'], ['1. ~~~\n   run it\n   ~~~\n', 'run it']]) {
+    const { p, out } = added(doc, sel, form);
+    assert.ok(isPoint(p), `${JSON.stringify(doc)} (${form}): ${JSON.stringify(out)}`);
+    assert.deepEqual(parse(out).threads.map((t) => t.id), ['ab12'], out);
+    assert.equal(strip(out).text, doc);
+  }
+});
+
+test('R a selection that intersects the user\'s CriticMarkup gets a point anchor', () => {
+  const doc = 'Keep {++new words++} and {--old--} and {~~a~>b~~} and {==hl==}{>>user note<<} and {>>solo<<} end.';
+  const sels = ['new words++', '++new words', '{++new', 'words++}', 'new words', 'old--', '--old', 'old', 'a~>b~~', '{~~a', 'hl==', '==hl', 'hl', 'user note<<', 'user', '{>>user', 'solo<<', '>>solo', 'solo'];
+  for (const form of FORMS) {
+    for (const sel of sels) assert.ok(isPoint(added(doc, sel, form).p), `${JSON.stringify(sel)} (${form})`);
+    assert.equal(added(doc, 'Keep', form).p.type, 'inline', `outside every span (${form})`);
+    assert.equal(added(doc, 'end', form).p.type, 'inline', `after every span (${form})`);
+  }
+});
+
+test('S the CriticMarkup form keeps the user\'s ==highlights== intact too', () => {
+  const highlight = [
+    ['Keep ==this whole part== here.', 'whole'],
+    ['Keep ==this== here.', 'this'],
+    ['So a == b holds.\nThen more text.', 'more'],
+    ['Keep a == b here.', 'a == b'],
+  ];
+  for (const [doc, sel] of highlight) assert.ok(isPoint(added(doc, sel, 'critic').p), doc);
+  assert.equal(added('Keep ==this== and that.', 'that', 'critic').p.type, 'inline');
+});
+
+test('T a point anchor goes after the first block, from the selection\'s own, that a blank line or EOF follows', () => {
+  for (const form of FORMS) {
+    const cases = [
+      ['# Title\n---\nBody\n', 'Title', 'Body'],
+      ['# Steps\n2. two\n3. three\n', 'Steps', '3. three'],
+      ['# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n', 'Data', '| 1 | 2 |'],
+      ['# Title\n***\n\nBody', 'Title', '***'],
+      ['---\ntags: [a]\n---\nBody', 'tags', 'Body'],
+      ['- see [[Some Note]] here\n- next\n\nAfter', 'Note]] he', '- next'],
+      ['Para\n```js\nlet x\n```\nmore\n\nEnd', 'let x', 'more'],
+      ['# Title\n\nBody', 'Title', '# Title'],
+    ];
+    for (const [doc, sel, blockLast] of cases) {
+      const { p, out } = added(doc, sel, form);
+      assert.deepEqual(p && [p.type, p.afterOffset], ['point', lineEndOf(doc, blockLast)], `${JSON.stringify(doc)} (${form})`);
+      const t = parse(out).threads[0];
+      assert.match(out.slice(t.anchor.to), /^(?:$|\n[ \t]*(?:\n|$))/, `blank line or EOF after the anchor: ${JSON.stringify(out)}`);
+      assert.equal(strip(out).text, doc);
+    }
+  }
+});
+
+test('T a point anchor after a lazy list line keeps the list item\'s indent', () => {
+  const doc = '- parent\nlazy line\n\n\t- child ==u=={>>cc-cd34 comment: fix<<}\n';
+  for (const form of FORMS) {
+    const { p, out } = added(doc, 'parent\nlazy', form);
+    assert.deepEqual([p.type, p.indent], ['point', '  '], JSON.stringify(out));
+    assert.deepEqual(parse(out).threads.map((t) => t.id).sort(), ['ab12', 'cd34'], JSON.stringify(out));
+  }
+});
+
+test('T a point anchor after a quote or a rule inside a list item keeps the item\'s indent, so the list stays one list', () => {
+  for (const form of FORMS) for (const [doc, sel] of [
+    ['- a\n  > quoted\n  > more\n\n- b\n', 'quoted\n  > more'],
+    ['- a\n\n  ***\n\n- b\n', '***'],
+    ['1. a\n\n   > q one\n\n2. b\n', 'a\n\n   > q'],
+  ]) {
+    const { p, out } = added(doc, sel, form);
+    assert.ok(isPoint(p), JSON.stringify(out));
+    assert.equal(p.indent, doc.startsWith('1.') ? '   ' : '  ', JSON.stringify(out));
+    assert.equal(strip(out).text, doc);
+  }
+});
+
+test('U every selection in a table gets a point anchor after the table', () => {
+  for (const form of FORMS) for (const [doc, sel, last] of [
+    ['Intro.\n\n| col a | col b |\n|---|---|\n| alpha word | beta two |\n\nAfter.\n', 'word', '| alpha word | beta two |'],
+    ['| col a | col b |\n|---|---|\n| alpha | beta |', 'col a', '| alpha | beta |'],
+    ['a | b\n--|--\n1 | 2\n', '1', '1 | 2'],
+    ['> | x | y |\n> |---|---|\n> | one | two |\n', 'one', '> | one | two |'],
+  ]) {
+    const { p, out } = added(doc, sel, form);
+    assert.deepEqual(p && [p.type, p.afterOffset], ['point', lineEndOf(doc, last)], `${JSON.stringify(doc)} ${sel} (${form})`);
+    assert.equal(strip(out).text, doc);
+  }
+});
+
+test('V a plain anchor whose == would not pair, escaped or across unbalanced markers, gets a point anchor', () => {
+  for (const form of FORMS) {
+    const point = [
+      ['Open C:\\Users now and ==hl== x', 'Users', 'plain'],
+      ['Path C:\\dir\\ and ==hl== x', 'C:\\dir\\', 'both'],
+      ['Some **bold** and ==hl== end', 'bold** and', 'both'],
+      ['Some __bold__ and', 'bold__ and', 'both'],
+      ['An *em* and *it', 'em* and', 'both'],
+      ['A ~~gone~~ word', 'gone~~ word', 'both'],
+      ['See [[Note]] and [[Other', 'Note]] and', 'both'],
+      ['Odd `tick here', '`tick', 'both'],
+      ['A \\==b== c ==d==', 'c', 'both'],
+    ];
+    for (const [doc, sel, forms] of point) if (forms === 'both' || forms === form) assert.ok(isPoint(added(doc, sel, form).p), `${JSON.stringify(doc)} ${sel} (${form})`);
+    const inline = ['Some **bold** and ==hl== end', 'Some **bold** and', 'A snake_case_name here', '5 * 3 is fifteen', 'Use a\\*b here', 'A \\== b c'];
+    const sels = ['and', '**bold** and', 'snake_case_name', '5 * 3', 'a\\*b', 'c'];
+    inline.forEach((doc, i) => assert.equal(added(doc, sels[i], form).p.type, 'inline', `${JSON.stringify(doc)} ${sels[i]} (${form})`));
+  }
+});
+
+test('W a non-empty selection that only touches an anchor starts a new comment; a bare cursor touching it opens it', () => {
+  const doc = 'Say this word ==alpha=={>>cc-aaaa comment: one<<}, then more words.\n';
+  for (const form of FORMS) {
+    assert.equal(added(doc, 'this word ', form).p.type, 'inline');
+    assert.equal(added(doc, ', then more', form).p.type, 'inline');
+    const [from, to] = span(doc, '==alpha=={>>cc-aaaa comment: one<<}');
+    assert.equal(place(doc, from, from, form)?.thread?.id, 'aaaa', 'cursor at the start');
+    assert.equal(place(doc, to, to, form)?.thread?.id, 'aaaa', 'cursor at the end');
+    assert.equal(place(doc, from - 1, from + 1, form)?.thread?.id, 'aaaa', 'one char inside');
+  }
+});
+
+test('X a point quote holding "] reads back exactly, and its body after it', () => {
+  for (const form of FORMS) for (const [doc, sel] of [['# Say "hi"] now\n\nBody.', 'Say "hi"] now'], ['# C:\\dir\\\n', 'C:\\dir\\'], ['# a\\"] b "c\n', 'a\\"] b "c'], ['Two "x"]\nlines\n\nBody.', 'Two "x"]\nlines']]) {
+    const p = place(doc, ...span(doc, sel), form);
+    assert.equal(p.type, 'point', doc);
+    assert.deepEqual(splitQuote(decode(p.quote) + 'why "] not?'), { prefix: decode(p.quote), text: sel }, p.quote);
+  }
+  assert.deepEqual(splitQuote('[on "Title"] first body'), { prefix: '[on "Title"] ', text: 'Title' }, 'a quote written before the escape');
+  assert.equal(splitQuote('no quote here'), null);
 });
 
 const pick = (r, a) => a[Math.floor(r() * a.length)];
@@ -187,8 +376,10 @@ for (const mode of [...FORMS, 'mixed']) test(`U6 property: 300 random notes x ra
       assert.equal(t.anchor.notes[0].body, p.type === 'point' ? decode(p.quote) + body : body, ctx);
       const note = serializeNote(id, kind, p.type === 'point' ? decode(p.quote) + body : body);
       assert.equal(anchorRaw(out, t), p.type === 'point' ? '\n\n' + p.indent + note : `${DELIMS[form][0]}${cur.slice(p.from, p.to)}${DELIMS[form][1]}${note}`, ctx);
-      // Obsidian pairs == left to right: an even number of them before a plain anchor in its block leaves its own == a pair.
-      if (p.type === 'inline' && form === 'plain') assert.equal((mask(out).text.slice(blockStart(out, t.anchor.from), t.anchor.from).match(/==/g)?.length ?? 0) % 2, 0, ctx);
+      // Obsidian pairs == left to right: an even number of them before an anchor in its block leaves its own == a pair.
+      if (p.type === 'inline') assert.equal((mask(out).text.slice(blockStart(out, t.anchor.from), t.anchor.from).match(/==/g)?.length ?? 0) % 2, 0, ctx);
+      // A point anchor never runs into the next line: a blank line or EOF follows it.
+      if (p.type === 'point') assert.match(out.slice(t.anchor.to), /^(?:$|\n[ \t]*(?:\n|$))/, ctx);
 
       const s = strip(out);
       assert.equal(s.text, doc, ctx);

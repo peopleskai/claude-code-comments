@@ -4,7 +4,7 @@ import type { App, Editor } from 'obsidian';
 import { insertChanges, newId, parse, serializeNote, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Change, Form, Note, Thread, UserKind } from '../../skill/doc-iterate/ccformat.mjs';
 import { enterAction, saveHint } from './keys';
-import { place } from './placement';
+import { place, splitQuote } from './placement';
 import { formOf } from './settings';
 import type { Settings } from './settings';
 
@@ -15,9 +15,9 @@ const KINDS: { kind: UserKind; label: string; desc: string }[] = [
   { kind: 'comment', label: 'Comment', desc: 'Claude edits the note' },
   { kind: 'research', label: 'Research', desc: 'Claude investigates and adds sourced findings' },
 ];
-const QUOTE = /^\[on "[\s\S]*?"\] /;
 
-const quoteOf = (t: Thread, n: Note) => (t.anchor.point && n === t.anchor.notes[0] ? QUOTE.exec(n.body)?.[0] ?? '' : '');
+/** The [on "…"] prefix of a point anchor's first note, which an edit keeps as it is. */
+const quoteOf = (t: Thread, n: Note) => (t.anchor.point && n === t.anchor.notes[0] ? splitQuote(n.body)?.prefix ?? '' : '');
 const labelOf = (k: string) => KINDS.find((x) => x.kind === k)?.label ?? k;
 const clip = (s: string, n: number) => (Array.from(s).length > n ? Array.from(s).slice(0, n).join('') + '…' : s);
 
@@ -83,7 +83,7 @@ export class CommentModal extends Modal {
     if (own) this.kind = own.kind as UserKind;
 
     this.setTitle(t ? 'Edit Claude Code comment' : 'Claude Code comment');
-    const quote = target.type === 'new' ? target.text : t ? t.anchor.text ?? quoteOf(t, t.anchor.notes[0]).slice(5, -3) : '';
+    const quote = target.type === 'new' ? target.text : t ? t.anchor.text ?? splitQuote(t.anchor.notes[0].body)?.text ?? '' : '';
     contentEl.createDiv({ cls: 'ccc-quote', text: clip(quote.trim(), 200) });
 
     if (t) {
