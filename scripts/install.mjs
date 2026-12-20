@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const USAGE = 'usage: node scripts/install.mjs --vault <path> [--plugin-only | --skill-only]';
+const USAGE = 'usage: node scripts/install.mjs --vault <path> [--skills <dir>] [--plugin-only | --skill-only]';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const die = (msg) => {
   console.error(`install: ${msg}`);
@@ -12,14 +13,12 @@ const die = (msg) => {
 
 let values;
 try {
-  ({ values } = parseArgs({ options: { vault: { type: 'string' }, 'plugin-only': { type: 'boolean' }, 'skill-only': { type: 'boolean' } } }));
+  ({ values } = parseArgs({ options: { vault: { type: 'string' }, skills: { type: 'string' }, 'plugin-only': { type: 'boolean' }, 'skill-only': { type: 'boolean' } } }));
 } catch (e) {
   die(`${e.message}\n${USAGE}`);
 }
-if (!values.vault) die(USAGE);
+if (!values.vault && !values['skill-only']) die(USAGE);
 if (values['plugin-only'] && values['skill-only']) die(`--plugin-only and --skill-only exclude each other\n${USAGE}`);
-const vault = path.resolve(values.vault);
-if (!existsSync(vault) || !statSync(vault).isDirectory()) die(`no such folder: ${vault}`);
 
 const read = (rel) => {
   const b = readFileSync(path.join(root, rel));
@@ -32,6 +31,8 @@ const write = (dest, bytes) => {
 };
 
 if (!values['skill-only']) {
+  const vault = path.resolve(values.vault);
+  if (!existsSync(vault) || !statSync(vault).isDirectory()) die(`no such folder: ${vault}`);
   if (!existsSync(path.join(vault, '.obsidian'))) die(`not an Obsidian vault (no .obsidian folder): ${vault}`);
   const files = ['plugin/dist/main.js', 'plugin/manifest.json', 'plugin/styles.css'];
   const missing = files.filter((f) => !existsSync(path.join(root, f)));
@@ -44,5 +45,6 @@ if (!values['skill-only']) {
 if (!values['plugin-only']) {
   const names = ['SKILL.md', 'doc-iterate.mjs', 'ccformat.mjs', 'guard.mjs'].filter((n) => existsSync(path.join(root, 'skill/doc-iterate', n)));
   if (!names.length) die('no skill files in skill/doc-iterate');
-  for (const n of names) write(path.join(vault, 'AI Context', 'skills', 'doc-iterate', n), read(`skill/doc-iterate/${n}`));
+  const skills = path.resolve(values.skills ?? path.join(os.homedir(), '.claude', 'skills'));
+  for (const n of names) write(path.join(skills, 'doc-iterate', n), read(`skill/doc-iterate/${n}`));
 }
