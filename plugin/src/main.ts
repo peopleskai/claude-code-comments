@@ -4,7 +4,7 @@ import type { Editor } from 'obsidian';
 import { parse } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form } from '../../skill/doc-iterate/ccformat.mjs';
 import { commentHighlighter } from './cm6';
-import { CommentModal, planSave } from './modal';
+import { CommentModal, planRemove, planSave } from './modal';
 import type { Target } from './modal';
 import { place } from './placement';
 import { formOf, parseSettings } from './settings';
@@ -59,8 +59,28 @@ export default class ClaudeCodeComments extends Plugin {
             .setSection('selection')
             .onClick(() => this.openModal(editor, target)),
         );
+        if (target.type === 'edit') {
+          menu.addItem((item) =>
+            item
+              .setTitle('Remove Claude Code comment')
+              .setIcon('trash-2')
+              .setSection('selection')
+              .onClick(() => this.removeAt(editor, target.id)),
+          );
+        }
       }),
     );
+    this.addCommand({
+      id: 'remove-comment',
+      name: 'Remove Claude Code comment',
+      icon: 'trash-2',
+      editorCheckCallback: (checking, editor) => {
+        const target = targetAt(editor, formOf(this.settings));
+        if (target?.type !== 'edit') return false;
+        if (!checking) this.removeAt(editor, target.id);
+        return true;
+      },
+    });
 
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass('mod-clickable');
@@ -95,6 +115,15 @@ export default class ClaudeCodeComments extends Plugin {
       this.settings.lastKind = kind;
       void this.saveSettings();
     }).open();
+  }
+
+  private removeAt(editor: Editor, id: string) {
+    const plan = planRemove(editor.getValue(), id);
+    if (typeof plan === 'string') {
+      new Notice(`Can't remove the Claude Code comment: ${plan}.`);
+      return;
+    }
+    editor.transaction({ changes: plan.map((c) => ({ from: editor.offsetToPos(c.from), to: editor.offsetToPos(c.to), text: c.insert })) }, 'claude-code-comments');
   }
 
   private copyActive(checking: boolean): boolean {

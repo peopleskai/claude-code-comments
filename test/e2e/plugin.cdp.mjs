@@ -457,6 +457,28 @@ async function main() {
         ok(disk('E7.md') === withFollowUp, `after Remove ${show(disk('E7.md'))}`);
         return shot('E7');
       }],
+      ['E13', 'right-click "Remove Claude Code comment" on an anchor removes the whole thread in one undo step', async () => {
+        await openNote('E7.md');
+        await save();
+        const before = disk('E7.md');
+        ok(parse(before).threads.some((t) => t.id === 'r1r1'), `fixture has no r1r1 thread: ${show(before)}`);
+        await select('gate==}', 2);
+        await mouse(await selectionPoint(), 'right');
+        const items = await waitFor(menuItems, 3000, 'the editor menu');
+        const remove = items.find((i) => i.title === 'Remove Claude Code comment');
+        ok(remove, `no "Remove Claude Code comment" item in ${show(items.map((i) => i.title))}`);
+        await shot('E13-menu');
+        await mouse(remove);
+        await sleep(150);
+        await save();
+        const after = disk('E7.md');
+        ok(!after.includes('cc-r1r1') && after.includes('The gate') && !/\{==|==\}/.test(after.replace(/\{>>cc-[^\n]*?<<\}/g, '')), `after Remove ${show(after)}`);
+        await key('z', CTRL);
+        await sleep(150);
+        await save();
+        ok(disk('E7.md') === before, `one Ctrl+Z must restore the thread: ${show(disk('E7.md'))}`);
+        return shot('E13');
+      }],
       ['E8', 'Copy puts /doc-iterate "<abs path>" on the clipboard and saves the buffer (command and status bar)', async () => {
         const want = `/doc-iterate "${path.join(vault, 'E8.md')}"`;
         await openNote('E8.md');
