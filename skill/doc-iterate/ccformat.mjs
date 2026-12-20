@@ -21,13 +21,18 @@ export const FORMS = { plain: ['==', '=='], critic: ['{==', '==}'] };
 export const NOTE = () => /\{>>cc-([a-z0-9]{4}) (question|comment|research|reply): ((?:(?!<<\})[^\n])*)<<\}/g;
 /** Groups: 1 CriticMarkup text, 2 plain text, 3 the notes. */
 export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n])+)==)?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
-export const LOOSE = () => /\{>>cc-/g;
 // Line regexes run on lines split at "\n", so a CRLF line still ends in "\r": every "$" here allows one.
 export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|\r?$)/;
 export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
 const STARTER = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)|`{3,}|~{3,})|^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
-const FENCE = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(`{3,}|~{3,})/;
+const FENCE = /^(?<prefix>(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(?<marker>`{3,}|~{3,})/;
 const QUOTE_LINE = /^[ \t]*>/;
+/** @param {string} doc @param {number} o */
+const lineStartAt = (doc, o) => doc.lastIndexOf('\n', o - 1) + 1;
+/** @param {string} doc @param {number} o */
+const lineEndAt = (doc, o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
+/** The masked range spanning more than one line that touches [s, e]. @param {string} doc @param {[number, number][]} ranges @param {number} s @param {number} e */
+const multiLineRange = (doc, ranges, s, e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
 /** @param {string} line */
 const depth = (line) => (/^(?:[ \t]*>)*/.exec(line)?.[0].match(/>/g) ?? []).length;
 
@@ -73,28 +78,29 @@ export function mask(doc) {
       if (/^(---|\.\.\.)[ \t]*\r?$/.test(lines[j])) { ranges.push([0, end(j)]); i = j + 1; break; }
     }
   }
-  /** @type {number[]} */
-  const stack = [];
+  /** Content columns of the list items open at this line, innermost last. @type {number[]} */
+  const itemContent = [];
   let prevBlank = true, prevCode = false;
   for (; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim()) { prevBlank = true; continue; }
     const w = col(/^[ \t]*/.exec(line)?.[0] ?? '');
     const item = ITEM.exec(line);
-    if (item || prevBlank) while (stack.length && stack[stack.length - 1] > w) stack.pop();
-    const base = stack.length ? stack[stack.length - 1] : 0;
+    if (item || prevBlank) while (itemContent.length && itemContent[itemContent.length - 1] > w) itemContent.pop();
+    const base = itemContent.length ? itemContent[itemContent.length - 1] : 0;
     const fence = FENCE.exec(line);
-    if (fence && !(fence[2][0] === '`' && line.slice(fence[0].length).includes('`'))) {
+    if (fence && !(fence.groups.marker[0] === '`' && line.slice(fence[0].length).includes('`'))) {
       // A fence opened in a quote closes at the same depth and ends with the quote; one opened on a list-marker line
       // ends with its list item: a non-blank line indented less than the item's content.
-      const q = (fence[1].match(/>/g) ?? []).length, content = !q && fence[1].trim() ? col(fence[1]) : 0;
-      const close = new RegExp(`^(?:[ \\t]*>){${q}}[ \\t]*${fence[2][0]}{${fence[2].length},}[ \\t]*\\r?$`);
+      const { prefix, marker } = fence.groups;
+      const q = (prefix.match(/>/g) ?? []).length, content = !q && prefix.trim() ? col(prefix) : 0;
+      const close = new RegExp(`^(?:[ \\t]*>){${q}}[ \\t]*${marker[0]}{${marker.length},}[ \\t]*\\r?$`);
       const inside = (/** @type {string} */ l) => (q ? depth(l) >= q : !content || !l.trim() || col(/^[ \t]*/.exec(l)?.[0] ?? '') >= content);
       let j = i + 1;
       while (j < lines.length && inside(lines[j]) && !close.test(lines[j])) j++;
       const last = j < lines.length && inside(lines[j]) ? j : j - 1;
       ranges.push([starts[i], end(last)]);
-      if (content) stack.push(content);
+      if (content) itemContent.push(content);
       i = last;
       prevBlank = prevCode = false;
       continue;
@@ -106,7 +112,7 @@ export function mask(doc) {
       prevBlank = false;
       continue;
     }
-    if (item) stack.push(col(item[0]));
+    if (item) itemContent.push(col(item[0]));
     prevBlank = prevCode = false;
   }
   const blocked = blank(doc, ranges);
@@ -145,8 +151,8 @@ export function blank(doc, ranges) {
   return out + doc.slice(p);
 }
 
-/** @param {string} doc */
-function lineCol(doc) {
+/** A function from an offset in doc to its 1-based line and column. @param {string} doc */
+export function lineCol(doc) {
   const nl = [];
   for (let i = doc.indexOf('\n'); i >= 0; i = doc.indexOf('\n', i + 1)) nl.push(i);
   return (/** @type {number} */ o) => {
@@ -164,7 +170,7 @@ export function parse(doc) {
   const malformed = [];
   const bad = (/** @type {number} */ o, /** @type {string} */ reason) => malformed.push({ ...at(o), reason });
   const noteStarts = new Set([...m.matchAll(NOTE())].map((n) => n.index));
-  for (const h of m.matchAll(LOOSE())) if (!noteStarts.has(h.index)) bad(h.index, 'unparsable {>>cc- note');
+  for (const h of m.matchAll(/\{>>cc-/g)) if (!noteStarts.has(h.index)) bad(h.index, 'unparsable {>>cc- note');
   /** @type {Thread[]} */
   const threads = [];
   const seen = new Set();
@@ -279,15 +285,13 @@ export function threadRemoveChanges(doc, t) {
  * @param {string} doc @param {number} offset @param {[number, number][]} [ranges] mask(doc).ranges, when the caller has them
  */
 export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
-  const lineEnd = (/** @type {number} */ o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
-  const multi = (/** @type {number} */ s, /** @type {number} */ e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
-  let ls = doc.lastIndexOf('\n', offset - 1) + 1, le = lineEnd(offset);
-  const r = multi(ls, le);
-  if (r) return lineEnd(r[1]);
+  let ls = lineStartAt(doc, offset), le = lineEndAt(doc, offset);
+  const r = multiLineRange(doc, ranges, ls, le);
+  if (r) return lineEndAt(doc, r[1]);
   if (!doc.slice(ls, le).trim()) return le;
   while (le < doc.length) {
-    const ns = le + 1, ne = lineEnd(ns), next = doc.slice(ns, ne), cur = doc.slice(ls, le);
-    if (!next.trim() || HEADING.test(cur) || STARTER.test(next) || multi(ns, ne) || QUOTE_LINE.test(cur) !== QUOTE_LINE.test(next)) break;
+    const ns = le + 1, ne = lineEndAt(doc, ns), next = doc.slice(ns, ne), cur = doc.slice(ls, le);
+    if (!next.trim() || HEADING.test(cur) || STARTER.test(next) || multiLineRange(doc, ranges, ns, ne) || QUOTE_LINE.test(cur) !== QUOTE_LINE.test(next)) break;
     ls = ns;
     le = ne;
   }
@@ -299,16 +303,13 @@ export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
  * @param {string} doc @param {number} offset @param {[number, number][]} [ranges] mask(doc).ranges, when the caller has them
  */
 export function blockStart(doc, offset, ranges = mask(doc).ranges) {
-  const lineStart = (/** @type {number} */ o) => doc.lastIndexOf('\n', o - 1) + 1;
-  const lineEnd = (/** @type {number} */ o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
-  const multi = (/** @type {number} */ s, /** @type {number} */ e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
-  let ls = lineStart(offset), le = lineEnd(offset);
-  const r = multi(ls, le);
-  if (r) return lineStart(r[0]);
+  let ls = lineStartAt(doc, offset), le = lineEndAt(doc, offset);
+  const r = multiLineRange(doc, ranges, ls, le);
+  if (r) return lineStartAt(doc, r[0]);
   if (!doc.slice(ls, le).trim()) return ls;
   while (ls > 0 && !STARTER.test(doc.slice(ls, le))) {
-    const pe = ls - 1, ps = lineStart(pe), prev = doc.slice(ps, pe);
-    if (!prev.trim() || HEADING.test(prev) || multi(ps, pe) || QUOTE_LINE.test(prev) !== QUOTE_LINE.test(doc.slice(ls, le))) break;
+    const pe = ls - 1, ps = lineStartAt(doc, pe), prev = doc.slice(ps, pe);
+    if (!prev.trim() || HEADING.test(prev) || multiLineRange(doc, ranges, ps, pe) || QUOTE_LINE.test(prev) !== QUOTE_LINE.test(doc.slice(ls, le))) break;
     ls = ps;
     le = pe;
   }

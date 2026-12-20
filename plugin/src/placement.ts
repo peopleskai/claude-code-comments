@@ -38,7 +38,7 @@ export function place(doc: string, from: number, to: number, form: Form): Placem
   trim();
   const li = lineOf(a), ls = doc.lastIndexOf('\n', a - 1) + 1, line = lines[li];
   if (b <= ls + line.length) {
-    const p = lead(line);
+    const p = stripContainers(line);
     a = Math.max(a, ls + p.len);
     const id = BLOCK_ID.exec(line);
     if (id) b = Math.min(b, ls + id.index);
@@ -55,7 +55,7 @@ export function place(doc: string, from: number, to: number, form: Form): Placem
   return { type: 'point', afterOffset, indent: indentFor(lines, lineOf(afterOffset), lineOf(blockStart(doc, afterOffset, ranges))), quote };
 }
 
-function lead(line: string): { len: number; rest: string; hr: boolean } {
+function stripContainers(line: string): { len: number; rest: string; hr: boolean } {
   for (let len = 0; ; ) {
     const rest = line.slice(len);
     if (HR.test(rest)) return { len, rest, hr: true };
@@ -74,7 +74,7 @@ function inlineOk(doc: string, masked: string, ranges: [number, number][], a: nu
   if (HEADING.test(rest) || EMBED.test(rest) || setext(lines, li)) return false;
   const start = blockStart(doc, a, ranges), end = blockEnd(doc, a, ranges);
   // Obsidian's table editor pads a column when a cell changes, so no comment goes inside a table.
-  if (doc.slice(start, end).split('\n').some((l) => DELIM_ROW.test(lead(l).rest))) return false;
+  if (doc.slice(start, end).split('\n').some((l) => DELIM_ROW.test(stripContainers(l).rest))) return false;
   if (text.includes('|') || CRITIC.test(text)) return false;
   for (const m of masked.slice(start, end).matchAll(USER_CRITIC())) if (start + m.index < b && a < start + m.index + m[0].length) return false;
   if (!pairs(doc, masked, ranges, start, a, b, form)) return false;
@@ -153,13 +153,13 @@ function setext(lines: string[], i: number): boolean {
   return false;
 }
 
-function indentFor(lines: string[], e: number, head: number): string {
+function indentFor(lines: string[], lastLine: number, firstLine: number): string {
   // A quote line or a rule ("- - -" too) is no list item, but it may sit inside one: then its leading spaces find the item.
   // A lazy line belongs to the list item its block starts with.
-  const own = /^[ \t]*>/.test(lines[e]) || HR.test(lines[e]) ? null : ITEM.exec(lines[e]) ?? ITEM.exec(lines[head]);
+  const own = /^[ \t]*>/.test(lines[lastLine]) || HR.test(lines[lastLine]) ? null : ITEM.exec(lines[lastLine]) ?? ITEM.exec(lines[firstLine]);
   if (own) return own[0].replace(/\S/g, ' ');
-  const w = col(/^[ \t]*/.exec(lines[e])![0]);
-  for (let i = e - 1; i >= 0 && w > 0; i--) {
+  const w = col(/^[ \t]*/.exec(lines[lastLine])![0]);
+  for (let i = lastLine - 1; i >= 0 && w > 0; i--) {
     if (!lines[i].trim()) continue;
     const it = ITEM.exec(lines[i]);
     if (it && col(it[0]) <= w) return it[0].replace(/\S/g, ' ');

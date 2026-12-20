@@ -4,10 +4,9 @@ import { insertChanges, newId, parse, serializeNote, threadRemoveChanges } from 
 import type { Change, Form, Note, Thread, UserKind } from '../../skill/doc-iterate/ccformat.mjs';
 import { enterAction, saveHint } from './keys';
 import { place, splitQuote } from './placement';
-import { formOf } from './settings';
 import type { Settings } from './settings';
 
-export type Target = { type: 'new'; from: number; to: number; text: string } | { type: 'edit'; id: string };
+export type Target = { type: 'new'; from: number; to: number; text: string; form: Form } | { type: 'edit'; id: string };
 
 const KINDS: { kind: UserKind; label: string; desc: string }[] = [
   { kind: 'question', label: 'Question', desc: 'Claude answers in chat' },
@@ -28,7 +27,7 @@ function apply(doc: string, changes: Change[]): string {
   return out + doc.slice(p);
 }
 
-export function planSave(doc: string, target: Target, kind: UserKind, body: string, form: Form): Change[] | string {
+export function planSave(doc: string, target: Target, kind: UserKind, body: string): Change[] | string {
   if (target.type === 'edit') {
     const t = parse(doc).threads.find((x) => x.id === target.id);
     if (!t) return 'the comment changed while this window was open';
@@ -42,7 +41,7 @@ export function planSave(doc: string, target: Target, kind: UserKind, body: stri
     if (from < 0 || doc.indexOf(target.text, from + 1) >= 0) return 'the selected text changed while this window was open';
     to = from + target.text.length;
   }
-  const p = place(doc, from, to, form);
+  const p = place(doc, from, to, target.form);
   if (!p || p.type === 'existing') return 'another comment now covers the selection';
   const id = newId(doc);
   const changes = insertChanges(doc, p, kind, body, id);
@@ -53,9 +52,19 @@ export function planSave(doc: string, target: Target, kind: UserKind, body: stri
   return changes;
 }
 
+/** Why a new comment can't go at target, or null when one fits. A note is one line whatever its body, so a stand-in body tests the fit. */
+export function newCommentRefusal(doc: string, target: Extract<Target, { type: 'new' }>): string | null {
+  const plan = planSave(doc, target, 'comment', 'x');
+  return typeof plan === 'string' ? plan : null;
+}
+
 export function planRemove(doc: string, id: string): Change[] | string {
   const t = parse(doc).threads.find((x) => x.id === id);
   return t ? threadRemoveChanges(doc, t) : 'the comment changed while this window was open';
+}
+
+export function applyPlan(editor: Editor, plan: Change[]) {
+  editor.transaction({ changes: plan.map((c) => ({ from: editor.offsetToPos(c.from), to: editor.offsetToPos(c.to), text: c.insert })) }, 'claude-code-comments');
 }
 
 export class CommentModal extends Modal {
@@ -158,7 +167,7 @@ export class CommentModal extends Modal {
   private save() {
     const body = this.ta.value;
     if (!body.trim()) return;
-    if (this.commit(planSave(this.editor.getValue(), this.target, this.kind, body, formOf(this.settings)), body) && !this.editing) this.onKind(this.kind);
+    if (this.commit(planSave(this.editor.getValue(), this.target, this.kind, body), body) && !this.editing) this.onKind(this.kind);
   }
 
   /** A newline at the caret as if typed: one undo step, and the input event fires. */
@@ -181,7 +190,7 @@ export class CommentModal extends Modal {
       return false;
     }
     const ed = this.editor;
-    ed.transaction({ changes: plan.map((c) => ({ from: ed.offsetToPos(c.from), to: ed.offsetToPos(c.to), text: c.insert })) }, 'claude-code-comments');
+    applyPlan(ed, plan);
     const shift = plan.reduce((d, c) => d + c.insert.length - (c.to - c.from), 0);
     ed.setCursor(ed.offsetToPos(plan[plan.length - 1].to + shift));
     this.close();

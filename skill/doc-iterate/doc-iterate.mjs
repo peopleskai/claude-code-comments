@@ -14,7 +14,8 @@ const LOCKED = /Unable to create '[^']*\.lock'|\.lock': File exists/;
 const ZERO = '0'.repeat(40);
 /** Obsidian's trash folder: notes there are deleted. */
 const TRASH = /^\.trash\//;
-const SAME_NOTE = 0.5;
+/** The least similarity at which a record on another path counts as the same note. */
+const MIN_SAME_NOTE_SIMILARITY = 0.5;
 /** Past this many characters the JSON goes to a file and stdout only names it, since a longer tool result gets cut. */
 const MAX_STDOUT = 20000;
 const sleep = (/** @type {number} */ ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -160,7 +161,7 @@ function catBlobs(ctx, blobs) {
  * The blob Claude last wrote for this note: the newest Doc-Iterate record whose Path is one of the note's paths and whose
  * Blob is one of its blobs (or the snapshot). The lineage stops at a deletion, and git finds no rename for a small note
  * that also changed or for a rename not committed yet. So when no record is linked, the newest record on any path whose
- * text is similar enough to the snapshot (SAME_NOTE) is the baseline, marked by: 'content'.
+ * text is similar enough to the snapshot (MIN_SAME_NOTE_SIMILARITY) is the baseline, marked by: 'content'.
  * @param {Ctx} ctx @param {string} cpb @param {string} cp the snapshot's text
  * @returns {{commit: string, blob: string, path: string, by: 'history'|'content'} | null}
  */
@@ -197,7 +198,7 @@ function findBaseline(ctx, cpb, cp) {
   const free = (/** @type {string} */ p) => { const f = path.join(ctx.vault, p); return !fs.existsSync(f) || fs.realpathSync.native(f) === ctx.note; };
   const candidates = records.filter((r) => free(r.path));
   const texts = catBlobs(ctx, [...new Set(candidates.map((r) => r.blob))]);
-  const alike = candidates.find((r) => texts.has(r.blob) && similarity(/** @type {string} */ (texts.get(r.blob)), cp, SAME_NOTE) >= SAME_NOTE);
+  const alike = candidates.find((r) => texts.has(r.blob) && similarity(/** @type {string} */ (texts.get(r.blob)), cp, MIN_SAME_NOTE_SIMILARITY) >= MIN_SAME_NOTE_SIMILARITY);
   return alike ? { ...alike, by: 'content' } : null;
 }
 
@@ -239,7 +240,7 @@ function commitBlob(ctx, blob, message, warnings) {
 /** @param {Ctx} ctx */
 const sessionPath = (ctx) => path.join(ctx.dir, `${ctx.key}.json`);
 /** @param {Ctx} ctx */
-const outPath = (ctx) => path.join(ctx.dir, `${ctx.key}.out.json`);
+const outFileOf = (ctx) => path.join(ctx.dir, `${ctx.key}.out.json`);
 /** @param {Ctx} ctx */
 function readSession(ctx) {
   try { return JSON.parse(fs.readFileSync(sessionPath(ctx), 'utf8')); } catch { return null; }
@@ -256,7 +257,7 @@ function dropSession(ctx) {
   const had = fs.existsSync(sessionPath(ctx));
   fs.rmSync(sessionPath(ctx), { force: true });
   fs.rmSync(path.join(ctx.dir, `${ctx.key}.diff`), { force: true });
-  fs.rmSync(outPath(ctx), { force: true });
+  fs.rmSync(outFileOf(ctx), { force: true });
   return had;
 }
 
@@ -283,10 +284,14 @@ function userDiff(ctx, base, now, header) {
   return { display, diffFile };
 }
 
-/** @param {string} doc @param {number} at @param {number} floor */
-function contextBefore(doc, at, floor) {
+/**
+ * Text that ends at at and occurs once in doc: the first of 24, 48, ... characters that does, starting at or after
+ * prevThreadEnd when it can, since the text before a thread changes when the thread resolves.
+ * @param {string} doc @param {number} at @param {number} prevThreadEnd end of the last thread before at, or 0
+ */
+function contextBefore(doc, at, prevThreadEnd) {
   const unique = (/** @type {string} */ s) => { const i = doc.indexOf(s); return i >= 0 && doc.indexOf(s, i + 1) < 0; };
-  for (const lo of floor < at ? [floor, 0] : [0]) {
+  for (const lo of prevThreadEnd < at ? [prevThreadEnd, 0] : [0]) {
     for (let k = Math.min(at - lo, 24); k > 0; k = k === at - lo ? 0 : Math.min(at - lo, k * 2)) {
       if (unique(doc.slice(at - k, at))) return doc.slice(at - k, at);
     }
@@ -328,8 +333,8 @@ function start(note, refresh) {
     if (block) out.block = cp.slice(block.from, block.to);
     const r = pattern.research.find((x) => x.id === t.id);
     if (r) {
-      const floor = Math.max(0, ...pattern.slots.filter((s) => s.kind === 'thread' && s.to <= r.insertAt).map((s) => s.to));
-      out.insertAt = contextBefore(cp, r.insertAt, floor);
+      const prevThreadEnd = Math.max(0, ...pattern.slots.filter((s) => s.kind === 'thread' && s.to <= r.insertAt).map((s) => s.to));
+      out.insertAt = contextBefore(cp, r.insertAt, prevThreadEnd);
       out.indent = r.indent;
     }
     return out;
@@ -338,14 +343,14 @@ function start(note, refresh) {
   return {
     code: 0,
     out: { ok: true, vault: ctx.vault, path: ctx.P, checkpoint, blob: cpb, baseline, userDiff: diff ? diff.display : null, diffFile: diff ? diff.diffFile : null, threads, malformed: parsed.malformed, warnings },
-    spill: outPath(ctx),
+    outFile: outFileOf(ctx),
   };
 }
 
 /** @param {string} note @param {{summary?: string, abandon: boolean}} o */
 function finish(note, { summary, abandon }) {
   const ctx = locate(note);
-  if (abandon) return { code: 0, out: { ok: true, abandoned: true, hadSession: dropSession(ctx), path: ctx.P }, spill: outPath(ctx) };
+  if (abandon) return { code: 0, out: { ok: true, abandoned: true, hadSession: dropSession(ctx), path: ctx.P }, outFile: outFileOf(ctx) };
   preflight(ctx, { content: false });
   const session = readSession(ctx);
   if (!session || session.P !== ctx.P) throw new Refusal('no session for this note: run start first');
@@ -354,7 +359,7 @@ function finish(note, { summary, abandon }) {
   const after = readNote(ctx);
   const g = guard(catBlob(ctx, session.CPB), after, session.userEdits);
   const threads = g.threads.map((t) => ({ id: t.id, outcome: t.outcome }));
-  if (g.problems.length) return { code: 3, out: { ok: false, path: ctx.P, threads, problems: g.problems, warnings }, spill: outPath(ctx) };
+  if (g.problems.length) return { code: 3, out: { ok: false, path: ctx.P, threads, problems: g.problems, warnings }, outFile: outFileOf(ctx) };
   const blob = hashNote(ctx);
   if (catBlob(ctx, blob) !== after) {
     return { code: 3, out: { ok: false, path: ctx.P, threads, problems: [{ code: 'MISMATCH', message: 'the note changed while finish ran; Read it again and rerun finish' }], warnings } };
@@ -368,7 +373,7 @@ function finish(note, { summary, abandon }) {
   ].join('\n\n') + '\n';
   const commit = commitBlob(ctx, blob, message, warnings);
   dropSession(ctx);
-  return { code: 0, out: { ok: true, path: ctx.P, checkpoint: session.checkpoint, commit, blob, threads, warnings, problems: [] }, spill: outPath(ctx) };
+  return { code: 0, out: { ok: true, path: ctx.P, checkpoint: session.checkpoint, commit, blob, threads, warnings, problems: [] }, outFile: outFileOf(ctx) };
 }
 
 /** @param {string} vault */
@@ -402,7 +407,7 @@ function find(dir) {
   }
   const found = tried.find((x) => x.notes.length) ?? tried[0];
   const gitDir = gitAt(found.vault)(['rev-parse', '--absolute-git-dir']).stdout.trim();
-  return { code: 0, out: found, spill: path.join(gitDir, 'doc-iterate', 'find.out.json') };
+  return { code: 0, out: found, outFile: path.join(gitDir, 'doc-iterate', 'find.out.json') };
 }
 
 function main() {
@@ -414,7 +419,7 @@ function main() {
     process.stdout.write(`${encode(file ? lf(fs.readFileSync(path.resolve(file), 'utf8')).replace(/\n$/, '') : args.join(' '))}\n`);
     return 0;
   }
-  /** @type {{code: number, out: Record<string, unknown>, spill?: string}} */
+  /** @type {{code: number, out: Record<string, unknown>, outFile?: string}} */
   let r;
   try {
     if (cmd === 'find') r = find(args[0]);
@@ -425,11 +430,11 @@ function main() {
     r = { code: 2, out: { ok: false, error: e instanceof Refusal ? e.message : String(/** @type {Error} */ (e).stack ?? e) } };
   }
   let json = JSON.stringify(r.out, null, 2);
-  if (r.spill && json.length > MAX_STDOUT) {
-    fs.mkdirSync(path.dirname(r.spill), { recursive: true });
-    fs.writeFileSync(r.spill, json);
-    json = JSON.stringify({ ok: r.out.ok, outFile: r.spill, chars: json.length, message: 'the output is too long for stdout: Read outFile for the full JSON' }, null, 2);
-  } else if (r.spill) fs.rmSync(r.spill, { force: true });
+  if (r.outFile && json.length > MAX_STDOUT) {
+    fs.mkdirSync(path.dirname(r.outFile), { recursive: true });
+    fs.writeFileSync(r.outFile, json);
+    json = JSON.stringify({ ok: r.out.ok, outFile: r.outFile, chars: json.length, message: 'the output is too long for stdout: Read outFile for the full JSON' }, null, 2);
+  } else if (r.outFile) fs.rmSync(r.outFile, { force: true });
   process.stdout.write(`${json}\n`);
   return r.code;
 }

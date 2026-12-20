@@ -1,4 +1,4 @@
-import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
+import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
 
 /** @typedef {import('./ccformat.mjs').Thread} Thread */
 /** @typedef {import('./ccformat.mjs').Parsed} Parsed */
@@ -38,30 +38,23 @@ const CALLOUT_HEAD = /\n\n[ \t]*> \[!info\] Research: [^\n]*/y;
 const CALLOUT_LINE = /\n[ \t]*>(?: [^\n]*)?/y;
 const CONFLICT = /^(?:<{7}|>{7})(?: |$)/m;
 const STRAYS = [['==', '=='], ['==', ''], ['', '==']];
-const MIN_FOUND = 4;
+/** A mismatch searched for in a range counts as found only from this many matching characters. */
+const MIN_FOUND_PREFIX = 4;
 const WORD = () => /[\p{L}\p{M}\p{N}_]+/gu;
 const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 const TOKEN = () => /[\p{L}\p{M}\p{N}_]+|[^\s\p{L}\p{M}\p{N}_]/gu;
-const MIN_SOLID = 4;
+/** A deleted run shorter than this many characters is matched only next to one of its old neighbours. */
+const MIN_RUN_WITHOUT_NEIGHBOUR = 4;
+/** How many characters of text a problem report quotes. */
+const EXCERPT = 60;
 const MAX_EDITS = 2000;
 
-/** @param {string} s @param {number} i */
-function joined(s, i) {
+/** Whether a boundary at s[i] splits a word or a number. @param {string} s @param {number} i */
+function splitsToken(s, i) {
   if (i <= 0 || i >= s.length) return false;
   if (WORD_CHAR.test(s[i - 1]) && WORD_CHAR.test(s[i])) return true;
   const digit = (/** @type {number} */ k) => k >= 0 && k < s.length && s[k] >= '0' && s[k] <= '9';
   return (/[.,]/.test(s[i - 1]) && digit(i - 2) && digit(i)) || (/[.,]/.test(s[i]) && digit(i - 1) && digit(i + 1));
-}
-
-/** @param {string} doc */
-function lineIndex(doc) {
-  const nl = [];
-  for (let i = doc.indexOf('\n'); i >= 0; i = doc.indexOf('\n', i + 1)) nl.push(i);
-  return (/** @type {number} */ o) => {
-    let lo = 0, hi = nl.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (nl[mid] < o) lo = mid + 1; else hi = mid; }
-    return { line: lo + 1, col: o - (lo ? nl[lo - 1] + 1 : 0) + 1 };
-  };
 }
 
 /** @param {string} doc @param {string} s */
@@ -89,7 +82,7 @@ const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x 
 export function parseNote(doc) {
   const parsed = parse(doc);
   const text = mask(doc).text;
-  const at = lineIndex(doc);
+  const at = lineCol(doc);
   /** @type {import('./ccformat.mjs').Malformed[]} */
   const dup = [];
   const threads = parsed.threads.filter((t) => {
@@ -105,7 +98,7 @@ export function parseNote(doc) {
 /** Line of the first git conflict marker outside code, or 0. @param {string} doc */
 export function conflictLine(doc) {
   const c = CONFLICT.exec(mask(doc).text);
-  return c ? lineIndex(doc)(c.index).line : 0;
+  return c ? lineCol(doc)(c.index).line : 0;
 }
 
 /**
@@ -132,7 +125,7 @@ export function buildPattern(before, parsed = parseNote(before)) {
   /** @type {ThreadSlot[]} */
   const threadSlots = [];
   /** @type {Record<string, number>} */
-  const above = {};
+  const lineAboveEnd = {};
   /** @type {Block[]} */
   const regions = [];
   for (const t of parsed.threads) {
@@ -142,7 +135,7 @@ export function buildPattern(before, parsed = parseNote(before)) {
     if (a.point && (before[rm.from] === '\n' || rm.from === lineStart(rm.from))) {
       const end = before[rm.from] === '\n' ? rm.from : rm.from - 1;
       if (end >= 0) {
-        above[t.id] = end;
+        lineAboveEnd[t.id] = end;
         if (before.slice(lineStart(end), end).trim()) blockAbove = end;
       }
     }
@@ -153,14 +146,14 @@ export function buildPattern(before, parsed = parseNote(before)) {
     const fixed = t.kind === 'comment' ? null : a.point ? '' : /** @type {string} */ (a.text);
     const i = fixed ? reader.at[a.textFrom] : -1;
     /** @type {[boolean, boolean]} */
-    const bound = i >= 0 ? [!joined(reader.text, i), !joined(reader.text, i + /** @type {string} */ (fixed).length)] : [false, false];
+    const bound = i >= 0 ? [!splitsToken(reader.text, i), !splitsToken(reader.text, i + /** @type {string} */ (fixed).length)] : [false, false];
     threadSlots.push({ kind: 'thread', t, from: rm.from, to: rm.to, raw: before.slice(rm.from, rm.to), head: before.slice(rm.from, a.to), tail: before.slice(a.to, rm.to), fixed, fixedFrom: a.point ? rm.from : a.textFrom, bound, point: a.point, plain: !a.point && before[a.from] === '=', block: -1 });
   }
 
-  const cut = (/** @type {number} */ x) => threadSlots.find((s) => s.from < x && x < s.to);
+  const slotAcross = (/** @type {number} */ x) => threadSlots.find((s) => s.from < x && x < s.to);
   /** @type {Block[]} */
   const blocks = [];
-  for (const r of regions.map((r) => ({ from: cut(r.from)?.from ?? r.from, to: cut(r.to)?.to ?? r.to, ids: r.ids })).sort((x, y) => x.from - y.from)) {
+  for (const r of regions.map((r) => ({ from: slotAcross(r.from)?.from ?? r.from, to: slotAcross(r.to)?.to ?? r.to, ids: r.ids })).sort((x, y) => x.from - y.from)) {
     const last = blocks[blocks.length - 1];
     if (last && r.from < last.to) { last.to = Math.max(last.to, r.to); last.ids.push(...r.ids); }
     else blocks.push(r);
@@ -175,7 +168,7 @@ export function buildPattern(before, parsed = parseNote(before)) {
   for (const s of threadSlots) {
     if (s.t.kind !== 'research') continue;
     const a = s.t.anchor;
-    let ip = above[s.t.id] ?? blockEnd(before, a.from, ranges);
+    let ip = lineAboveEnd[s.t.id] ?? blockEnd(before, a.from, ranges);
     const inside = [...blocks, ...threadSlots].find((r) => r.from < ip && ip < r.to);
     if (inside) ip = inside.to;
     research.push({ id: s.t.id, insertAt: ip, indent: indentOf(before, a, ranges) });
@@ -255,14 +248,14 @@ function endsInNewline(doc, p, q) {
  */
 function matchAfter(before, parts, blocks, after) {
   const N = after.length;
-  const gone = new Set(parts.flatMap((e) => (e.kind === 'thread' && !after.includes(`{>>cc-${e.t.id} `) ? [e.t.id] : [])));
-  const free = blocks.map((b) => b.ids.some((id) => gone.has(id)));
+  const resolvedIds = new Set(parts.flatMap((e) => (e.kind === 'thread' && !after.includes(`{>>cc-${e.t.id} `) ? [e.t.id] : [])));
+  const free = blocks.map((b) => b.ids.some((id) => resolvedIds.has(id)));
   const freeText = (/** @type {Part|undefined} */ e) => e?.kind === 'lit' && e.block >= 0 && free[e.block];
-  const leftmost = parts.map((e, k) => e.kind === 'thread' && gone.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_DELIM.test(e.fixed) && !ENDS_IN_DELIM_START.test(e.fixed));
+  const firstHitOnly = parts.map((e, k) => e.kind === 'thread' && resolvedIds.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_DELIM.test(e.fixed) && !ENDS_IN_DELIM_START.test(e.fixed));
   const delims = [...after.matchAll(DELIM_AT())].map((m) => /** @type {number} */ (m.index));
   const nextDelim = (/** @type {number} */ p) => { const k = lowerBound(delims, p); return k < delims.length ? delims[k] : N; };
   /** @param {ThreadSlot} e @param {number} q */
-  const bounded = (e, q) => !(e.bound[0] && joined(after, q)) && !(e.bound[1] && joined(after, q + /** @type {string} */ (e.fixed).length));
+  const bounded = (e, q) => !(e.bound[0] && splitsToken(after, q)) && !(e.bound[1] && splitsToken(after, q + /** @type {string} */ (e.fixed).length));
   /** @type {Map<string, number[]>} */
   const occ = new Map();
   const occIn = (/** @type {string} */ s, /** @type {number} */ lo, /** @type {number} */ hi) => {
@@ -272,19 +265,19 @@ function matchAfter(before, parts, blocks, after) {
   };
 
   /** @returns {number[]} */
-  const starts = (/** @type {number} */ j, /** @type {number} */ lo, /** @type {number} */ hi) => {
+  const candidateStarts = (/** @type {number} */ j, /** @type {number} */ lo, /** @type {number} */ hi) => {
     if (j === parts.length) return lo <= N && N <= hi ? [N] : [];
     const e = parts[j];
     if (e.kind === 'lit') {
       if (freeText(e)) return [lo];
-      if (!e.text) return starts(j + 1, lo, hi);
+      if (!e.text) return candidateStarts(j + 1, lo, hi);
       if (j === parts.length - 1) { const q = N - e.text.length; return lo <= q && q <= hi && after.endsWith(e.text) ? [q] : []; }
       return occIn(e.text, lo, hi);
     }
-    if (e.kind === 'callouts') return merge(starts(j + 1, lo, hi), occIn('\n\n', lo, hi));
-    if (!gone.has(e.t.id)) return occIn(e.head, lo, hi);
+    if (e.kind === 'callouts') return merge(candidateStarts(j + 1, lo, hi), occIn('\n\n', lo, hi));
+    if (!resolvedIds.has(e.t.id)) return occIn(e.head, lo, hi);
     if (e.fixed === null) return [lo];
-    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(e, q)) : starts(j + 1, lo, hi);
+    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(e, q)) : candidateStarts(j + 1, lo, hi);
   };
 
   /** @param {number} p */
@@ -305,20 +298,20 @@ function matchAfter(before, parts, blocks, after) {
   /** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move */
   /** @type {Miss[]} */
   const misses = [];
-  const dead = new Set();
+  const failedStates = new Set();
   /** @type {Move[]} */
   const choice = [];
   /** @type {number[]} */
-  const start = [];
+  const partStart = [];
   /** @param {number} j @param {number} p */
   const freeEnds = (j, p) => {
     const hi = nextDelim(p);
     /** @type {number[]} */
     let qs = [];
-    if (leftmost[j + 1] && parts[j + 1].block === parts[j].block) {
+    if (firstHitOnly[j + 1] && parts[j + 1].block === parts[j].block) {
       const e = /** @type {ThreadSlot} */ (parts[j + 1]), fixed = /** @type {string} */ (e.fixed);
       for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(e, q)) { qs = [q]; break; }
-    } else qs = starts(j + 1, p, hi);
+    } else qs = candidateStarts(j + 1, p, hi);
     if (!qs.length) misses.push({ j: j + 1, lo: p, hi });
     return qs;
   };
@@ -330,7 +323,7 @@ function matchAfter(before, parts, blocks, after) {
       return p === N;
     }
     const key = j * (N + 1) + p;
-    if (dead.has(key)) return false;
+    if (failedStates.has(key)) return false;
     const e = parts[j];
     /** @type {Move[]} */
     const moves = [];
@@ -339,7 +332,7 @@ function matchAfter(before, parts, blocks, after) {
       else if (after.startsWith(e.text, p)) moves.push({ q: p + e.text.length });
     } else if (e.kind === 'callouts') {
       for (const q of calloutEnds(p)) moves.push({ q });
-    } else if (gone.has(e.t.id)) {
+    } else if (resolvedIds.has(e.t.id)) {
       if (e.fixed !== null) {
         if (after.startsWith(e.fixed, p) && bounded(e, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
         if (e.plain) {
@@ -363,11 +356,11 @@ function matchAfter(before, parts, blocks, after) {
     for (const c of moves) {
       if (go(j + 1, c.q)) {
         choice[j] = c;
-        start[j] = p;
+        partStart[j] = p;
         return true;
       }
     }
-    dead.add(key);
+    failedStates.add(key);
     return false;
   };
 
@@ -385,8 +378,8 @@ function matchAfter(before, parts, blocks, after) {
       for (const body of c.replies ?? []) replies.push({ id: e.t.id, body });
       if (c.stray !== undefined) strays.push({ id: e.t.id, at: c.stray });
     });
-    start[parts.length] = N;
-    const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return start[j < 0 ? parts.length : j]; };
+    partStart[parts.length] = N;
+    const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return partStart[j < 0 ? parts.length : j]; };
     /** @type {[number, number][]} */
     const spans = blocks.map((b, i) => [at((e) => e.from >= b.from), at((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
     return { ok: true, outcomes, replies, callouts, spans, strays };
@@ -417,18 +410,18 @@ function diagnose(before, parts, after, misses) {
       };
       let lo = 0, hi = x.text.length;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (at(mid) >= 0) lo = mid; else hi = mid - 1; }
-      if (n.q === undefined && lo < Math.min(MIN_FOUND, x.text.length)) lo = 0;
+      if (n.q === undefined && lo < Math.min(MIN_FOUND_PREFIX, x.text.length)) lo = 0;
       const a = at(lo) + lo;
       if (a > ao) { ao = a; bo = x.from + lo; }
     }
   }
-  const at = lineIndex(after)(ao);
+  const at = lineCol(after)(ao);
   return {
     line: at.line,
     col: at.col,
-    beforeLine: lineIndex(before)(bo).line,
-    expected: before.slice(bo, bo + 60),
-    actual: after.slice(ao, ao + 60),
+    beforeLine: lineCol(before)(bo).line,
+    expected: before.slice(bo, bo + EXCERPT),
+    actual: after.slice(ao, ao + EXCERPT),
     context: after.slice(Math.max(0, ao - 30), ao),
   };
 }
@@ -440,7 +433,7 @@ const userText = (doc, parsed) => blank(mask(doc).text, parsed.threads.map((t) =
  * @param {string} doc @param {Parsed} parsed @param {string} user userText(doc, parsed)
  */
 function malformedMarkup(doc, parsed, user) {
-  const at = lineIndex(doc);
+  const at = lineCol(doc);
   const lines = doc.split('\n');
   const lineText = (/** @type {number} */ line) => lines[line - 1]?.trim() ?? '';
   const out = parsed.malformed.map((m) => ({ ...m, key: `${m.reason}\0${lineText(m.line)}` }));
@@ -463,7 +456,7 @@ function malformedMarkup(doc, parsed, user) {
  * @returns {Problem[]}
  */
 function strayHighlights(userBefore, userAfter, blocks, { outcomes, spans, strays }) {
-  const at = lineIndex(userAfter);
+  const at = lineCol(userAfter);
   /** @type {Problem[]} */
   const out = strays.map((s) => ({ code: 'MALFORMED', ...at(s.at), message: `a == is left next to the text of resolved cc-${s.id}` }));
   const eqs = (/** @type {string} */ s, /** @type {number} */ from, /** @type {number} */ to) => [...s.slice(from, to).matchAll(/==/g)].map((m) => from + /** @type {number} */ (m.index));
@@ -480,7 +473,7 @@ function strayHighlights(userBefore, userAfter, blocks, { outcomes, spans, stray
 /**
  * @param {string[]} a @param {string[]} b @returns {[number, number][]}
  */
-function commonPairs(a, b) {
+function myersLcsPairs(a, b) {
   let s = 0, n = a.length, m = b.length;
   while (s < n && s < m && a[s] === b[s]) s++;
   while (n > s && m > s && a[n - 1] === b[m - 1]) { n--; m--; }
@@ -544,7 +537,7 @@ export function similarity(a, b, floor = 0) {
   let shared = 0;
   for (const w of wb) { const n = bag.get(w); if (n) { bag.set(w, n - 1); shared++; } }
   if ((2 * shared) / (wa.length + wb.length) < floor) return 0;
-  return (2 * commonPairs(wa, wb).length) / (wa.length + wb.length);
+  return (2 * myersLcsPairs(wa, wb).length) / (wa.length + wb.length);
 }
 
 /** @param {string} t @returns {Tok[]} */
@@ -566,7 +559,7 @@ export function userEdits(base, cp) {
   const s = strip(cp), old = strip(base).text;
   const A = tokensOf(old), B = tokensOf(s.text);
   const a = A.map((x) => x.w), b = B.map((x) => x.w);
-  const pairs = commonPairs(a, b);
+  const pairs = myersLcsPairs(a, b);
   const toB = new Int32Array(A.length + 1).fill(-1), keptA = new Uint8Array(A.length), keptB = new Uint8Array(B.length);
   for (const [i, j] of pairs) { toB[i] = j; keptA[i] = keptB[j] = 1; }
   toB[A.length] = B.length;
@@ -600,7 +593,7 @@ export function userEdits(base, cp) {
  * @param {Tok[]} toks @param {string[]} run @param {string|null} left @param {string|null} right @returns {number[]} indexes into toks
  */
 function findRun(toks, run, left, right) {
-  const weak = run.join('').length < MIN_SOLID && (left !== null || right !== null);
+  const weak = run.join('').length < MIN_RUN_WITHOUT_NEIGHBOUR && (left !== null || right !== null);
   const out = [];
   for (let k = 0; k + run.length <= toks.length; k++) {
     if (!run.every((w, i) => toks[k + i].w === w)) continue;
@@ -646,7 +639,7 @@ function lostEdits(before, after, { slots, blocks }, outcomes, spans, edits) {
   const inHighlight = (/** @type {number} */ o) => anchors.some((s) => s.t.anchor.textFrom <= o && o < s.t.anchor.textTo);
   const ownDelete = (/** @type {UserEdit} */ e) => anchors.some((s) => s.t.anchor.textFrom <= e.from && e.to <= s.t.anchor.textTo);
   const tb = readerTokens(before), ta = readerTokens(after);
-  const line = lineIndex(after);
+  const line = lineCol(after);
   /** @type {Problem[]} */
   const out = [];
   blocks.forEach((b, i) => {
@@ -697,7 +690,7 @@ function blockCount(text) {
  * @returns {Problem[]}
  */
 function addedBlocks(before, after, blocks, { outcomes, spans }) {
-  const at = lineIndex(after);
+  const at = lineCol(after);
   /** @type {Problem[]} */
   const out = [];
   blocks.forEach((b, i) => {
@@ -708,7 +701,7 @@ function addedBlocks(before, after, blocks, { outcomes, spans }) {
     if (now <= was) return;
     const { line, col } = at(p), last = at(q).line;
     out.push({
-      code: 'MISMATCH', line, col, beforeLine: lineIndex(before)(b.from).line, expected: before.slice(b.from, b.from + 60), actual: after.slice(p, p + 60), context: after.slice(Math.max(0, p - 30), p),
+      code: 'MISMATCH', line, col, beforeLine: lineCol(before)(b.from).line, expected: before.slice(b.from, b.from + EXCERPT), actual: after.slice(p, p + EXCERPT), context: after.slice(Math.max(0, p - 30), p),
       message: `lines ${line}-${last}: the block of cc-${id} now holds ${now} paragraphs, list items or headings where the checkpoint had ${was}. A rewrite keeps its block's shape, so either your rewrite added one or the user typed one next to the block`,
     });
   });
@@ -751,7 +744,7 @@ export function guard(before, after, edits = []) {
   }
   problems.push(...strayHighlights(userBefore, userAfter, pattern.blocks, r), ...lostEdits(before, after, pattern, r.outcomes, r.spans, edits));
   for (const rep of r.replies) {
-    if (encode(decode(rep.body)) !== rep.body) problems.push({ code: 'BADREPLY', id: rep.id, message: `cc-${rep.id} reply body is not encoded; use the encode command: ${JSON.stringify(rep.body.slice(0, 60))}` });
+    if (encode(decode(rep.body)) !== rep.body) problems.push({ code: 'BADREPLY', id: rep.id, message: `cc-${rep.id} reply body is not encoded; use the encode command: ${JSON.stringify(rep.body.slice(0, EXCERPT))}` });
   }
   return { threads, problems, callouts: r.callouts };
 }

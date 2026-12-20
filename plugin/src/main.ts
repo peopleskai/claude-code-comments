@@ -3,7 +3,7 @@ import type { Editor } from 'obsidian';
 import { parse } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form } from '../../skill/doc-iterate/ccformat.mjs';
 import { commentHighlighter } from './cm6';
-import { CommentModal, planRemove, planSave } from './modal';
+import { CommentModal, applyPlan, newCommentRefusal, planRemove } from './modal';
 import type { Target } from './modal';
 import { hits, place } from './placement';
 import { formOf, parseSettings } from './settings';
@@ -18,7 +18,7 @@ function targetAt(editor: Editor, form: Form): Target | null {
   if (!p) return null;
   if (p.type === 'existing') return { type: 'edit', id: p.thread.id };
   const text = doc.slice(from, to);
-  return text.trim() ? { type: 'new', from, to, text } : null;
+  return text.trim() ? { type: 'new', from, to, text, form } : null;
 }
 
 export default class ClaudeCodeComments extends Plugin {
@@ -98,8 +98,8 @@ export default class ClaudeCodeComments extends Plugin {
   private openModal(editor: Editor, target: Target) {
     const doc = editor.getValue();
     if (target.type === 'new') {
-      const refused = planSave(doc, target, 'comment', 'x', formOf(this.settings));
-      if (typeof refused === 'string') {
+      const refused = newCommentRefusal(doc, target);
+      if (refused) {
         new Notice(`Can't add a Claude Code comment here: ${refused}.`);
         return;
       }
@@ -122,7 +122,7 @@ export default class ClaudeCodeComments extends Plugin {
       new Notice(`Can't remove the Claude Code comment: ${plan}.`);
       return;
     }
-    editor.transaction({ changes: plan.map((c) => ({ from: editor.offsetToPos(c.from), to: editor.offsetToPos(c.to), text: c.insert })) }, 'claude-code-comments');
+    applyPlan(editor, plan);
   }
 
   private copyActive(checking: boolean): boolean {
