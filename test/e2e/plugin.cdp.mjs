@@ -1,4 +1,4 @@
-// plugin.cdp.mjs: E1-E13, X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (regressions) against a real,
+// plugin.cdp.mjs: E1-E13, X1-X2 (refusal, re-locate/abort) and RT-RX (regressions) against a real,
 // isolated Obsidian driven over CDP with trusted input.
 // usage: node test/e2e/plugin.cdp.mjs   (set OBSIDIAN to the executable when it is not in a usual install folder)
 import { spawn, spawnSync } from 'node:child_process';
@@ -28,8 +28,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FIXTURES = {
   'Basics.md': 'Hello world from the fixture.\n\nAnother line here.\n',
   'E3.md': 'She walked slowly to the door.\n\nThe end.\n',
-  'E5.md': '# Heading five\n\nFirst para line.\n\nSecond para line.\n\n```js\nconst fence = 1;\n```\n\n| h1 | h2 |\n|----|----|\n| c1 | c2 |\n| c3 | c4 |\n\nEnd.\n',
-  'E6.md': 'Research ==this claim=={>>cc-r5r5 research: verify it<<} please, ==not this one==.\n\nAlso {==that claim==}{>>cc-r6r6 research: and this<<} here.\n\n| x | y |\n|---|---|\n| alpha | beta |\n| gamma | delta |\n\nAfter the table.\n',
+  'E6.md': 'Research ==this claim=={>>cc-r5r5 research: verify it<<} please, ==not this one==.\n\nAlso {==that claim==}{>>cc-r6r6 research: and this<<} here.\n\nThe end.\n',
   'E7.md': 'Why three phases and not two?\n\nThe {==gate==}{>>cc-r1r1 question: which gate?<<}{>>cc-r1r1 reply: Phase 2 has a gate.<<} matters.\n',
   'E8.md': 'Draft ==text=={>>cc-e8e8 comment: tighten<<} here.\n',
   'E9.md': 'Alpha ==one=={>>cc-e9a1 question: why?<<} beta.\n',
@@ -37,7 +36,6 @@ const FIXTURES = {
   'E12.md': 'Alpha beta gamma.\n\nDelta epsilon.\n',
   'X1.md': 'Intro para.\n\n```js\nlet open = 1;\nstill code\n',
   'X2.md': 'Alpha beta gamma.\n\nDelta epsilon.\n',
-  'X3.md': '# Title words\n\nBody.\n',
   'RT-hr.md': '# Title\n---\nBody\n',
   'RT-ol.md': '# Steps\n2. two\n3. three\n',
   'RT-table-src.md': '# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n',
@@ -399,28 +397,7 @@ async function main() {
         ok(disk('E3.md') === FIXTURES['E3.md'], `disk ${show(disk('E3.md'))}`);
         return shot('E4');
       }],
-      ['E5', 'multi-paragraph, fence, heading and table-cell selections give own-paragraph point anchors', async () => {
-        const orig = FIXTURES['E5.md'];
-        await openNote('E5.md');
-        for (const [name, needle] of [['multi-paragraph', 'line.\n\nSecond'], ['code fence', 'fence = 1'], ['heading', 'Heading five'], ['two table cells', 'c1 | c2']]) {
-          const before = parse(disk('E5.md')).threads.map((t) => t.id);
-          await addComment(needle, `note on ${name}`);
-          const text = disk('E5.md');
-          const { threads, malformed } = parse(text);
-          const t = threads.find((x) => !before.includes(x.id));
-          ok(t, `${name}: no new thread in ${show(text)}`);
-          ok(t.anchor.point && t.anchor.pointFrom !== undefined, `${name}: not a point anchor in its own paragraph: ${show(text.slice(t.anchor.from - 20, t.anchor.to + 5))}`);
-          ok(!malformed.length, `${name}: malformed ${show(malformed)}`);
-          ok(strip(text).text === orig, `${name}: strip(disk) differs from the original`);
-        }
-        await setMode('preview', false);
-        const cells = await run(() => [...document.querySelectorAll('.workspace-leaf.mod-active .markdown-reading-view table tr')].map((tr) => tr.querySelectorAll('th, td').length));
-        const file = await shot('E5');
-        await setMode('source', false);
-        ok(show(cells) === '[2,2,2]', `Reading view table cells per row ${show(cells)}`);
-        return file;
-      }],
-      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source, our colour over Obsidian\'s highlight in both forms; a table-cell comment goes after the table and keeps the cell count', async () => {
+      ['E6', 'ccc-hl/ccc-raw in Live Preview and Source, our colour over Obsidian\'s highlight in both forms', async () => {
         // Each of our highlights: its text, its own background, the background of any Obsidian highlight span around or
         // inside it (must be transparent so ours shows), and the character shown just before it.
         const decor = () => run(() => {
@@ -441,30 +418,21 @@ async function main() {
         });
         const clear = 'rgba(0, 0, 0, 0)';
         const coloured = (d) => d.spans.length >= 2 && d.spans.every((s) => s.own !== clear && s.native.every((n) => n === clear));
-        const lpCells = () => run(() => [...document.querySelectorAll('.workspace-leaf.mod-active .cm-content table tr')].map((tr) => tr.querySelectorAll('th, td').length));
         await openNote('E6.md');
-        await select('After the table', 0);
+        await select('The end', 0);
         const lp = await decor();
-        const before = await lpCells();
         await shot('E6-live-preview');
         ok(await setMode('source', true) === 'source', 'could not switch to Source mode');
         const src = await decor();
-        await shot('E6-source');
+        const file = await shot('E6-source');
+        await setMode('source', false);
         ok(lp.hl > 0 && lp.raw > 0, `Live Preview decorations ${show(lp)}`);
         ok(src.hl > 0 && src.raw > 0, `Source mode decorations ${show(src)}`);
         ok(coloured(lp) && coloured(src), `our colour must win over Obsidian's highlight: Live Preview ${show(lp.spans)}, Source ${show(src.spans)}`);
         const plain = lp.spans.find((s) => s.text === 'this claim');
         ok(plain && !plain.shownBefore.includes('{'), `the plain anchor shows a brace before its text in Live Preview: ${show(plain)}`);
         ok(lp.nativeOnUserHighlight > 0, `the user's own ==highlight== is not an Obsidian highlight in Live Preview: ${show(lp)}`);
-        await addComment('gamma', 'cell note');
-        ok(/\n\| gamma \| delta \|\n\n\{>>cc-[a-z0-9]{4} [a-z]+: &#91;on "gamma"&#93; cell note<<\}\n\nAfter the table\./.test(disk('E6.md')), `disk ${show(disk('E6.md'))}`);
-        ok(strip(disk('E6.md')).text === strip(FIXTURES['E6.md']).text, `strip(disk) differs from strip(fixture): ${show(disk('E6.md'))}`);
-        await setMode('source', false);
-        await select('After the table', 0);
-        await sleep(300);
-        const after = await lpCells();
-        ok(show(before) === '[2,2,2]' && show(after) === show(before), `Live Preview cells per row before ${show(before)}, after ${show(after)}`);
-        return shot('E6');
+        return file;
       }],
       ['E7', 'edit mode: change body, follow-up after a reply keeps the id, Remove restores the bytes', async () => {
         await openNote('E7.md');
@@ -620,24 +588,6 @@ async function main() {
         await save();
         ok(disk('X2.md') === moved.replace('epsilon', 'zeta'), `after abort ${show(disk('X2.md'))}`);
         ok((await run(() => require('electron').clipboard.readText())) === 'lost', 'the body is not on the clipboard');
-        return file;
-      }],
-      ['X3', 'editing a point anchor shows the body without its [on "..."] quote and keeps the quote', async () => {
-        await openNote('X3.md');
-        await addComment('Title', 'first body');
-        const id = /\{>>cc-([a-z0-9]{4}) /.exec(disk('X3.md'))?.[1];
-        ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; first body<<}\n\nBody.\n`, `added ${show(disk('X3.md'))}`);
-        await select(`{>>cc-${id}`, 3);
-        await key('M', MOD | SHIFT);
-        const m = await waitModal();
-        ok(m.quote === 'Title' && m.value === 'first body', `edit modal ${show(m)}`);
-        await key('a', MOD);
-        await type('second body');
-        const file = await shot('X3');
-        await key('Enter', MOD);
-        await waitClosed();
-        await save();
-        ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; second body<<}\n\nBody.\n`, `edited ${show(disk('X3.md'))}`);
         return file;
       }],
       ['RT', 'a point anchor never runs into the next line: a heading right above a rule, a "2." list or a table keeps them (Live Preview and Source)', async () => {

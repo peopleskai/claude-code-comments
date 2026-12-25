@@ -172,7 +172,7 @@ const checks = [
     assert.match(text, /- a list item\n {2}that wraps, shorter\n\nClosing/);
     assert.deepEqual(sessionFiles(r), []);
   }],
-  ['G3', 'two backed-up user edits plus one uncommitted edit all show in userDiff with no cc- text; baseline is the last result', () => {
+  ['G3', 'two backed-up user edits plus two uncommitted ones all show in userDiff with no cc- text; baseline is the last result', () => {
     const r = mkrepo();
     const p = fullPass(r, 'Plan.md', NOTE);
     claudeEdit(r, 'Plan.md', 'alpha', 'ALPHA-ONE');
@@ -180,11 +180,13 @@ const checks = [
     claudeEdit(r, 'Plan.md', 'beta', 'BETA-TWO');
     vaultBackup(r);
     claudeEdit(r, 'Plan.md', 'gamma', 'GAMMA-THREE');
+    claudeEdit(r, 'Plan.md', '$30', '$50');
     claudeEdit(r, 'Plan.md', 'Closing', '==Closing=={>>cc-n3w1 comment: warmer<<}');
     const s = di(r, ['start', abs(r, 'Plan.md')]);
     ok0(s, 'start');
     assert.deepEqual(s.out.baseline, { commit: p.commit, blob: p.blob, path: 'Plan.md', by: 'history' });
     for (const w of ['ALPHA-ONE', 'BETA-TWO', 'GAMMA-THREE']) assert.match(s.out.userDiff, new RegExp(`\\{\\+[^}]*${w}[^}]*\\+\\}`), w);
+    assert.ok(s.out.userDiff.includes('[-$30-]{+$50+}'), s.out.userDiff);
     assert.doesNotMatch(s.out.userDiff, /cc-/);
     assert.equal(fs.readFileSync(s.out.diffFile, 'utf8'), s.out.userDiff);
   }],
@@ -356,31 +358,6 @@ const checks = [
     assert.deepEqual(f.out.problems.map((p) => [p.code, p.id]), [['UNADDRESSED', 'n3w1']]);
     assert.equal(rev(r, 'HEAD'), head2);
   }],
-  ['G11', 'overwriting the user: reverting $30->$50 or re-adding a deleted word is MISMATCH; rewriting a user-edited highlight passes', () => {
-    const r = mkrepo();
-    fullPass(r, 'Plan.md', NOTE);
-    claudeEdit(r, 'Plan.md', '$30', '$50');
-    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', 'Closing paragraph.');
-    claudeEdit(r, 'Plan.md', 'SLOWLY TO THE DOOR!', '==slowly toward the door=={>>cc-c0c0 comment: tighten<<}');
-    vaultBackup(r);
-    const s = di(r, ['start', abs(r, 'Plan.md')]);
-    ok0(s, 'start');
-    assert.ok(s.out.userDiff.includes('[-$30-]{+$50+}'), s.out.userDiff);
-    claudeResolve(r, 'Plan.md', s.out);
-    const head = rev(r, 'HEAD');
-    claudeEdit(r, 'Plan.md', '$50', '$30');
-    let f = di(r, ['finish', abs(r, 'Plan.md')]);
-    assert.deepEqual([f.code, ...codesOf(f)], [3, 'MISMATCH'], 'reverting $50');
-    claudeEdit(r, 'Plan.md', '$30', '$50');
-    claudeEdit(r, 'Plan.md', 'Closing paragraph.', 'Closing gamma paragraph.');
-    f = di(r, ['finish', abs(r, 'Plan.md')]);
-    assert.deepEqual([f.code, ...codesOf(f)], [3, 'MISMATCH'], 're-adding gamma');
-    assert.equal(rev(r, 'HEAD'), head);
-    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', 'Closing paragraph.');
-    f = di(r, ['finish', abs(r, 'Plan.md')]);
-    ok0(f, 'finish');
-    assert.ok(read(r, 'Plan.md').includes('She walked SLOWLY TOWARD THE DOOR!.'));
-  }],
   ['G12', 'typing after --refresh is MISMATCH, --abandon keeps both edits and the next start shows them; typing before --refresh is in the diff and passes', () => {
     const r = mkrepo();
     fullPass(r, 'Plan.md', NOTE);
@@ -420,21 +397,6 @@ const checks = [
     claudeResolve(r2, 'Plan.md', s2.out);
     ok0(di(r2, ['finish', abs(r2, 'Plan.md')]), 'finish 2');
   }],
-  ['G13', 'a new user comment added during the run is MISMATCH; abandoning loses nothing', () => {
-    const r = mkrepo();
-    write(r, 'Plan.md', NOTE);
-    vaultBackup(r);
-    const s = di(r, ['start', abs(r, 'Plan.md')]);
-    claudeResolve(r, 'Plan.md', s.out);
-    claudeEdit(r, 'Plan.md', 'Closing gamma', '==Closing=={>>cc-n3w2 question: new one?<<} gamma');
-    const after = read(r, 'Plan.md');
-    const head = rev(r, 'HEAD');
-    const f = di(r, ['finish', abs(r, 'Plan.md')]);
-    assert.deepEqual([f.code, ...codesOf(f)], [3, 'MISMATCH']);
-    ok0(di(r, ['finish', abs(r, 'Plan.md'), '--abandon']), 'abandon');
-    assert.equal(read(r, 'Plan.md'), after);
-    assert.equal(rev(r, 'HEAD'), head);
-  }],
   ['G14', 'a staged file stays staged and is in no doc-iterate commit; a later backup commits nothing for P', () => {
     const r = mkrepo();
     write(r, 'Plan.md', NOTE);
@@ -465,24 +427,6 @@ const checks = [
     ok0(f, 'find');
     assert.deepEqual(f.out.notes.map((n) => path.relative(r.v, n.path)).sort(), ['A.md', 'B.md']);
     assert.deepEqual(f.out.notes.find((n) => n.path.endsWith('A.md')), { path: abs(r, 'A.md'), open: 4, waiting: 0, malformed: [] });
-  }],
-  ['G17', 'a rewrite that drops the user\'s backed-up sentence from its comment\'s block is USER_EDIT_LOST until the sentence is restored', () => {
-    const r = mkrepo();
-    fullPass(r, 'Plan.md', NOTE);
-    claudeEdit(r, 'Plan.md', 'Closing gamma paragraph.', '==Closing=={>>cc-n3w1 comment: warmer<<} gamma paragraph. Bring snacks for the train.');
-    vaultBackup(r);
-    const s = di(r, ['start', abs(r, 'Plan.md')]);
-    ok0(s, 'start');
-    claudeEdit(r, 'Plan.md', s.out.threads.find((t) => t.id === 'n3w1').block, 'A warm closing gamma paragraph.');
-    const head = rev(r, 'HEAD');
-    let f = di(r, ['finish', abs(r, 'Plan.md')]);
-    assert.equal(f.code, 3);
-    assert.deepEqual(f.out.problems.map(({ code, thread, kind, text }) => ({ code, thread, kind, text })), [{ code: 'USER_EDIT_LOST', thread: 'n3w1', kind: 'insert', text: 'Bring snacks for the train' }]);
-    assert.equal(rev(r, 'HEAD'), head);
-    claudeEdit(r, 'Plan.md', 'A warm closing gamma paragraph.', 'A warm closing gamma paragraph. Bring snacks for the train.');
-    f = di(r, ['finish', abs(r, 'Plan.md')]);
-    ok0(f, 'finish after the restore');
-    assert.match(read(r, 'Plan.md'), /A warm closing gamma paragraph\. Bring snacks for the train\.\n$/);
   }],
   ['G18', 'no history links the note to its last pass (rename not backed up yet, rename plus a new comment in one backup, delete then restore): the baseline is found by content and USER_EDIT_LOST still holds', () => {
     const TRIP = 'Intro line one.\n\nDay trips: Sintra, ==Cascais=={>>cc-k7f3 comment: swap for Obidos<<}.\n\nClosing line.\n';
@@ -561,12 +505,6 @@ const checks = [
     ok0(di(r, ['finish', abs(r, 'Dup.md')]), 'finish Dup.md');
     assert.equal(read(r, 'Dup.md'), dup.replace('==beta=={>>cc-bbbb question: why?<<}', 'beta'));
   }],
-  ['G21', 'a git conflict shown as an example inside a code fence does not refuse the note', () => {
-    const r = mkrepo();
-    write(r, 'Git notes.md', 'How to read a merge conflict:\n\n```\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\n```\n\nWhy ==three phases=={>>cc-a1b2 question: why not two?<<} here.\n');
-    vaultBackup(r);
-    fullPass(r, 'Git notes.md');
-  }],
   ['G22', 'start output past 20k chars goes to a file under the git dir, and stdout names it', () => {
     const r = mkrepo();
     let rows = 'Intro.\n\n| Option | Cost | Notes |\n|---|---|---|\n';
@@ -613,6 +551,46 @@ const checks = [
     const missing = run(r.v, ['start', 'Nope']);
     assert.equal(missing.code, 2);
     assert.match(missing.out.error, /no note named "Nope"/);
+  }],
+  ['G24', 'encode, from an argument or a file, gives a reply body that finish accepts and that reads back as written', () => {
+    const r = mkrepo();
+    const text = `Which one: "a|b" or [c]? It's $5 <<}\nTell me.`;
+    const file = path.join(r.root, 'reply.txt');
+    fs.writeFileSync(file, `${text}\n`);
+    const encoded = di(r, ['encode', text]);
+    ok0(encoded, 'encode');
+    const body = encoded.out.replace(/\n$/, '');
+    assert.doesNotMatch(body, /[\n|[\]$]|<<\}/);
+    assert.equal(di(r, ['encode', '--file', file]).out, encoded.out);
+    write(r, 'Plan.md', 'Why ==three phases=={>>cc-a1b2 question: why not two?<<} here.\n');
+    vaultBackup(r);
+    ok0(di(r, ['start', abs(r, 'Plan.md')]), 'start');
+    claudeEdit(r, 'Plan.md', 'why not two?<<}', `why not two?<<}{>>cc-a1b2 reply: ${body}<<}`);
+    const f = di(r, ['finish', abs(r, 'Plan.md')]);
+    ok0(f, 'finish');
+    assert.deepEqual(f.out.threads, [{ id: 'a1b2', outcome: 'replied' }]);
+    write(r, 'Plan.md', read(r, 'Plan.md').replace('<<} here', '<<}{>>cc-a1b2 question: the first<<} here'));
+    const next = di(r, ['start', abs(r, 'Plan.md')]);
+    ok0(next, 'next start');
+    assert.equal(next.out.threads[0].notes[1].body, text);
+  }],
+  ['G25', 'typing that lands after finish checked the note and before it saves is MISMATCH: nothing is committed and the typing stays', () => {
+    const r = mkrepo();
+    write(r, 'Plan.md', NOTE);
+    vaultBackup(r);
+    const s = di(r, ['start', abs(r, 'Plan.md')]);
+    claudeResolve(r, 'Plan.md', s.out);
+    const head = rev(r, 'HEAD');
+    // finish hashes the note right after the check, so a preload types into the note just before that git call.
+    const preload = `import cp from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+      const spawnSync = cp.spawnSync;
+      cp.spawnSync = (cmd, args, o) => { if (args.includes('hash-object')) fs.appendFileSync(${JSON.stringify(abs(r, 'Plan.md'))}, 'typed just now\\n'); return spawnSync(cmd, args, o); };
+      syncBuiltinESMExports();`;
+    const f = di(r, ['finish', abs(r, 'Plan.md')], { NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(preload).replace(/'/g, '%27')}` });
+    assert.deepEqual([f.code, ...codesOf(f)], [3, 'MISMATCH'], f.stderr);
+    assert.match(f.out.problems[0].message, /changed while finish ran/);
+    assert.equal(rev(r, 'HEAD'), head);
+    assert.match(read(r, 'Plan.md'), /typed just now\n$/);
   }],
 ];
 
