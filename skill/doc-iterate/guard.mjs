@@ -1,4 +1,4 @@
-import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
+import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, lineEndAt, lineStartAt, lowerBound, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
 
 /** @typedef {import('./ccformat.mjs').Thread} Thread */
 /** @typedef {import('./ccformat.mjs').Parsed} Parsed */
@@ -17,7 +17,7 @@ import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, 
  * @typedef {{j: number, q?: number, lo?: number, hi?: number}} Miss part j is not at q, or not anywhere in [lo, hi]
  * @typedef {{id: string, insertAt: number, indent: string}} ResearchTarget
  * @typedef {{line: number, col: number, beforeLine: number, expected: string, actual: string, context: string}} Mismatch
- * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], callouts: number, spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
+ * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
  * spans: where each block's text sits in the edited note. strays: a "==" left next to a resolved plain anchor's text
  * @typedef {{kind: 'insert', from: number, to: number, text: string} | {kind: 'delete', from: number, to: number, text: string, left: string|null, right: string|null}} UserEdit
  * an edit the user made since the last pass, in raw checkpoint offsets. insert: the tokens the user added, at [from, to).
@@ -45,7 +45,6 @@ const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 const TOKEN = () => /[\p{L}\p{M}\p{N}_]+|[^\s\p{L}\p{M}\p{N}_]/gu;
 /** A deleted run shorter than this many characters is matched only next to one of its old neighbours. */
 const MIN_RUN_WITHOUT_NEIGHBOUR = 4;
-/** How many characters of text a problem report quotes. */
 const EXCERPT = 60;
 const MAX_EDITS = 2000;
 
@@ -64,13 +63,6 @@ function occurrences(doc, s) {
   return out;
 }
 
-/** @param {number[]} xs @param {number} v */
-function lowerBound(xs, v) {
-  let lo = 0, hi = xs.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (xs[mid] < v) lo = mid + 1; else hi = mid; }
-  return lo;
-}
-
 /** @param {number[]} a @param {number[]} b sorted */
 const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x - y) : a);
 
@@ -79,7 +71,7 @@ const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x 
  * a broken note with the same id. Neither copy can be resolved on its own, so each such thread goes to malformed instead.
  * @param {string} doc @returns {Parsed}
  */
-export function parseNote(doc) {
+export function parseUniqueThreads(doc) {
   const parsed = parse(doc);
   const text = mask(doc).text;
   const at = lineCol(doc);
@@ -104,14 +96,13 @@ export function conflictLine(doc) {
 /**
  * Splits the checkpoint text into literals, slots and comment blocks.
  * @param {string} before checkpoint text, LF
- * @param {import('./ccformat.mjs').Parsed} [parsed] parseNote(before)
+ * @param {Parsed} parsed parseUniqueThreads(before)
  */
-export function buildPattern(before, parsed = parseNote(before)) {
+export function buildPattern(before, parsed) {
   const { ranges } = mask(before);
-  const lineStart = (/** @type {number} */ o) => before.lastIndexOf('\n', o - 1) + 1;
   const groupStart = (/** @type {number} */ o) => {
     let s = blockStart(before, o, ranges);
-    while (s > 0 && before.slice(lineStart(s - 1), s - 1).trim()) {
+    while (s > 0 && before.slice(lineStartAt(before, s - 1), s - 1).trim()) {
       const p = blockStart(before, s - 1, ranges);
       if (p >= s) break;
       s = p;
@@ -120,7 +111,7 @@ export function buildPattern(before, parsed = parseNote(before)) {
   };
   const stripped = strip(before);
   const reader = { text: stripped.text, at: new Int32Array(before.length + 1).fill(-1) };
-  stripped.map.forEach((raw, k) => { reader.at[raw] = k; });
+  stripped.rawOffsets.forEach((raw, k) => { reader.at[raw] = k; });
 
   /** @type {ThreadSlot[]} */
   const threadSlots = [];
@@ -132,11 +123,11 @@ export function buildPattern(before, parsed = parseNote(before)) {
     const a = t.anchor;
     const rm = threadRemoveChanges(before, t)[0];
     let blockAbove = -1;
-    if (a.point && (before[rm.from] === '\n' || rm.from === lineStart(rm.from))) {
+    if (a.point && (before[rm.from] === '\n' || rm.from === lineStartAt(before, rm.from))) {
       const end = before[rm.from] === '\n' ? rm.from : rm.from - 1;
       if (end >= 0) {
         lineAboveEnd[t.id] = end;
-        if (before.slice(lineStart(end), end).trim()) blockAbove = end;
+        if (before.slice(lineStartAt(before, end), end).trim()) blockAbove = end;
       }
     }
     if (t.kind === 'comment') {
@@ -227,26 +218,64 @@ export function buildPattern(before, parsed = parseNote(before)) {
  * @param {string} doc @param {import('./ccformat.mjs').Anchor} a @param {[number, number][]} ranges
  */
 function indentOf(doc, a, ranges) {
-  const ls = doc.lastIndexOf('\n', a.from - 1) + 1;
+  const ls = lineStartAt(doc, a.from);
   if (a.point) return /^[ \t]*$/.test(doc.slice(ls, a.from)) ? doc.slice(ls, a.from) : '';
   const bs = blockStart(doc, a.from, ranges);
-  const first = doc.slice(bs, (doc.indexOf('\n', bs) + 1 || doc.length + 1) - 1);
+  const first = doc.slice(bs, lineEndAt(doc, bs));
   const item = ITEM.exec(first);
   return item ? ' '.repeat(col(item[0])) : /^[ \t]*/.exec(first)?.[0] ?? '';
 }
 
-/** @param {string} doc @param {number} p @param {number} q */
-function endsInNewline(doc, p, q) {
-  let i = q - 1;
-  while (i >= p && (doc[i] === ' ' || doc[i] === '\t')) i--;
-  return i >= p && doc[i] === '\n';
-}
+/** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move how a part can match: it ends at q */
+/** @typedef {Move & {from: number}} Step the move chosen for a part, which starts at from */
 
 /**
+ * Finds a way to read after as the parts in order, each comment block holding any text once one of its comments is resolved.
  * @param {string} before @param {Part[]} parts @param {Block[]} blocks @param {string} after
  * @returns {MatchResult}
  */
 function matchAfter(before, parts, blocks, after) {
+  /** @type {Miss[]} */
+  const misses = [];
+  const steps = findSteps(parts.length, after.length, moveFinder(parts, blocks, after, misses), misses);
+  return steps ? describeMatch(parts, blocks, steps, after.length) : { ok: false, mismatch: diagnose(before, parts, after, misses) };
+}
+
+/**
+ * Depth-first search for one step per part that together end at end. A state that failed once is not tried again.
+ * @param {number} count @param {number} end @param {(j: number, p: number) => Move[]} movesFrom @param {Miss[]} misses
+ * @returns {Step[] | null}
+ */
+function findSteps(count, end, movesFrom, misses) {
+  /** @type {Step[]} */
+  const steps = [];
+  const failed = new Set();
+  /** @param {number} j @param {number} p @returns {boolean} */
+  const go = (j, p) => {
+    if (j === count) {
+      if (p !== end) misses.push({ j, q: p });
+      return p === end;
+    }
+    const key = j * (end + 1) + p;
+    if (failed.has(key)) return false;
+    for (const m of movesFrom(j, p)) {
+      if (go(j + 1, m.q)) {
+        steps[j] = { ...m, from: p };
+        return true;
+      }
+    }
+    failed.add(key);
+    return false;
+  };
+  return go(0, 0) ? steps : null;
+}
+
+/**
+ * The moves of part j from offset p of after. A part with none is recorded in misses.
+ * @param {Part[]} parts @param {Block[]} blocks @param {string} after @param {Miss[]} misses
+ * @returns {(j: number, p: number) => Move[]}
+ */
+function moveFinder(parts, blocks, after, misses) {
   const N = after.length;
   const resolvedIds = new Set(parts.flatMap((e) => (e.kind === 'thread' && !after.includes(`{>>cc-${e.t.id} `) ? [e.t.id] : [])));
   const free = blocks.map((b) => b.ids.some((id) => resolvedIds.has(id)));
@@ -254,8 +283,6 @@ function matchAfter(before, parts, blocks, after) {
   const firstHitOnly = parts.map((e, k) => e.kind === 'thread' && resolvedIds.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_DELIM.test(e.fixed) && !ENDS_IN_DELIM_START.test(e.fixed));
   const delims = [...after.matchAll(DELIM_AT())].map((m) => /** @type {number} */ (m.index));
   const nextDelim = (/** @type {number} */ p) => { const k = lowerBound(delims, p); return k < delims.length ? delims[k] : N; };
-  /** @param {ThreadSlot} e @param {number} q */
-  const bounded = (e, q) => !(e.bound[0] && splitsToken(after, q)) && !(e.bound[1] && splitsToken(after, q + /** @type {string} */ (e.fixed).length));
   /** @type {Map<string, number[]>} */
   const occ = new Map();
   const occIn = (/** @type {string} */ s, /** @type {number} */ lo, /** @type {number} */ hi) => {
@@ -264,7 +291,7 @@ function matchAfter(before, parts, blocks, after) {
     return o.slice(lowerBound(o, lo), lowerBound(o, hi + 1));
   };
 
-  /** @returns {number[]} */
+  /** Offsets in [lo, hi] where part j could start. @returns {number[]} */
   const candidateStarts = (/** @type {number} */ j, /** @type {number} */ lo, /** @type {number} */ hi) => {
     if (j === parts.length) return lo <= N && N <= hi ? [N] : [];
     const e = parts[j];
@@ -277,114 +304,102 @@ function matchAfter(before, parts, blocks, after) {
     if (e.kind === 'callouts') return merge(candidateStarts(j + 1, lo, hi), occIn('\n\n', lo, hi));
     if (!resolvedIds.has(e.t.id)) return occIn(e.head, lo, hi);
     if (e.fixed === null) return [lo];
-    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(e, q)) : candidateStarts(j + 1, lo, hi);
+    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(after, e, q)) : candidateStarts(j + 1, lo, hi);
   };
 
-  /** @param {number} p */
-  const calloutEnds = (p) => {
-    const out = [p];
-    const step = (/** @type {RegExp} */ re, /** @type {number} */ q) => {
-      re.lastIndex = q;
-      const m = re.exec(after);
-      return m && !HAS_DELIM.test(m[0]) ? re.lastIndex : -1;
-    };
-    for (let q = step(CALLOUT_HEAD, p); q >= 0; q = step(CALLOUT_HEAD, q)) {
-      out.push(q);
-      for (let l = step(CALLOUT_LINE, q); l >= 0; l = step(CALLOUT_LINE, q)) out.push((q = l));
-    }
-    return out;
-  };
-
-  /** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move */
-  /** @type {Miss[]} */
-  const misses = [];
-  const failedStates = new Set();
-  /** @type {Move[]} */
-  const choice = [];
-  /** @type {number[]} */
-  const partStart = [];
-  /** @param {number} j @param {number} p */
+  /** Where free text at part j can end: where the next part can start, up to the next delimiter. @param {number} j @param {number} p */
   const freeEnds = (j, p) => {
     const hi = nextDelim(p);
     /** @type {number[]} */
     let qs = [];
     if (firstHitOnly[j + 1] && parts[j + 1].block === parts[j].block) {
       const e = /** @type {ThreadSlot} */ (parts[j + 1]), fixed = /** @type {string} */ (e.fixed);
-      for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(e, q)) { qs = [q]; break; }
+      for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(after, e, q)) { qs = [q]; break; }
     } else qs = candidateStarts(j + 1, p, hi);
     if (!qs.length) misses.push({ j: j + 1, lo: p, hi });
     return qs;
   };
 
-  /** @param {number} j part index @param {number} p @returns {boolean} */
-  const go = (j, p) => {
-    if (j === parts.length) {
-      if (p !== N) misses.push({ j, q: p });
-      return p === N;
-    }
-    const key = j * (N + 1) + p;
-    if (failedStates.has(key)) return false;
+  /** @param {number} j @param {number} p @returns {Move[]} */
+  const moves = (j, p) => {
     const e = parts[j];
-    /** @type {Move[]} */
-    const moves = [];
-    if (e.kind === 'lit') {
-      if (freeText(e)) for (const q of freeEnds(j, p)) moves.push({ q });
-      else if (after.startsWith(e.text, p)) moves.push({ q: p + e.text.length });
-    } else if (e.kind === 'callouts') {
-      for (const q of calloutEnds(p)) moves.push({ q });
-    } else if (resolvedIds.has(e.t.id)) {
-      if (e.fixed !== null) {
-        if (after.startsWith(e.fixed, p) && bounded(e, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
-        if (e.plain) {
-          for (const [pre, post] of STRAYS) {
-            if (after.startsWith(pre + e.fixed + post, p)) moves.push({ q: p + pre.length + e.fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + e.fixed.length });
-          }
-        }
-      } else for (const q of freeEnds(j, p)) if (!(e.point && endsInNewline(after, p, q))) moves.push({ q, alt: 'resolved' });
-    } else {
-      if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
-      if (after.startsWith(e.head, p)) {
-        const re = new RegExp(`\\{>>cc-${e.t.id} reply: ((?:(?!<<\\})[^\\n])*)<<\\}`, 'y');
-        re.lastIndex = p + e.head.length;
-        const replies = [];
-        let q = re.lastIndex;
-        for (let m; (m = re.exec(after)); q = re.lastIndex) replies.push(m[1]);
-        if (replies.length && after.startsWith(e.tail, q)) moves.push({ q: q + e.tail.length, alt: 'replied', replies });
-      }
-    }
-    if (!moves.length && !freeText(e)) misses.push({ j, q: p });
-    for (const c of moves) {
-      if (go(j + 1, c.q)) {
-        choice[j] = c;
-        partStart[j] = p;
-        return true;
-      }
-    }
-    failedStates.add(key);
-    return false;
+    if (freeText(e)) return freeEnds(j, p).map((q) => ({ q }));
+    if (e.kind === 'lit') return after.startsWith(e.text, p) ? [{ q: p + e.text.length }] : [];
+    if (e.kind === 'callouts') return calloutEnds(after, p).map((q) => ({ q }));
+    if (!resolvedIds.has(e.t.id)) return keptMoves(after, e, p);
+    if (e.fixed !== null) return fixedMoves(after, e, e.fixed, p);
+    return freeEnds(j, p).filter((q) => !(e.point && /\n[ \t]*$/.test(after.slice(p, q)))).map((q) => ({ q, alt: 'resolved' }));
   };
 
-  if (go(0, 0)) {
-    /** @type {Record<string, Outcome>} */
-    const outcomes = {};
-    const replies = [];
-    const strays = [];
-    let callouts = 0;
-    parts.forEach((e, j) => {
-      if (e.kind === 'callouts') callouts += 1;
-      if (e.kind !== 'thread') return;
-      const c = choice[j];
-      outcomes[e.t.id] = /** @type {Outcome} */ (c.alt);
-      for (const body of c.replies ?? []) replies.push({ id: e.t.id, body });
-      if (c.stray !== undefined) strays.push({ id: e.t.id, at: c.stray });
-    });
-    partStart[parts.length] = N;
-    const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return partStart[j < 0 ? parts.length : j]; };
-    /** @type {[number, number][]} */
-    const spans = blocks.map((b, i) => [at((e) => e.from >= b.from), at((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
-    return { ok: true, outcomes, replies, callouts, spans, strays };
+  return (j, p) => {
+    const found = moves(j, p);
+    if (!found.length && !freeText(parts[j])) misses.push({ j, q: p });
+    return found;
+  };
+}
+
+/** Whether e's resolved text at q joins no word or number that it did not join in the checkpoint. @param {string} after @param {ThreadSlot} e @param {number} q */
+const bounded = (after, e, q) => !(e.bound[0] && splitsToken(after, q)) && !(e.bound[1] && splitsToken(after, q + /** @type {string} */ (e.fixed).length));
+
+/** Ends of the zero or more research callouts at p, after each line. @param {string} after @param {number} p */
+function calloutEnds(after, p) {
+  const out = [p];
+  const step = (/** @type {RegExp} */ re, /** @type {number} */ q) => {
+    re.lastIndex = q;
+    const m = re.exec(after);
+    return m && !HAS_DELIM.test(m[0]) ? re.lastIndex : -1;
+  };
+  for (let q = step(CALLOUT_HEAD, p); q >= 0; q = step(CALLOUT_HEAD, q)) {
+    out.push(q);
+    for (let l = step(CALLOUT_LINE, q); l >= 0; l = step(CALLOUT_LINE, q)) out.push((q = l));
   }
-  return { ok: false, mismatch: diagnose(before, parts, after, misses) };
+  return out;
+}
+
+/** Moves of a thread whose markup is still in the note: unchanged, or with replies added. @param {string} after @param {ThreadSlot} e @param {number} p @returns {Move[]} */
+function keptMoves(after, e, p) {
+  /** @type {Move[]} */
+  const moves = [];
+  if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
+  if (!after.startsWith(e.head, p)) return moves;
+  const re = new RegExp(`\\{>>cc-${e.t.id} reply: ((?:(?!<<\\})[^\\n])*)<<\\}`, 'y');
+  re.lastIndex = p + e.head.length;
+  const replies = [];
+  let q = re.lastIndex;
+  for (let m; (m = re.exec(after)); q = re.lastIndex) replies.push(m[1]);
+  if (replies.length && after.startsWith(e.tail, q)) moves.push({ q: q + e.tail.length, alt: 'replied', replies });
+  return moves;
+}
+
+/** Moves of a resolved question or research thread: its exact text, alone or with a "==" left over. @param {string} after @param {ThreadSlot} e @param {string} fixed e.fixed @param {number} p @returns {Move[]} */
+function fixedMoves(after, e, fixed, p) {
+  /** @type {Move[]} */
+  const moves = [];
+  if (after.startsWith(fixed, p) && bounded(after, e, p)) moves.push({ q: p + fixed.length, alt: 'resolved' });
+  if (!e.plain) return moves;
+  for (const [pre, post] of STRAYS) {
+    if (after.startsWith(pre + fixed + post, p)) moves.push({ q: p + pre.length + fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + fixed.length });
+  }
+  return moves;
+}
+
+/** @param {Part[]} parts @param {Block[]} blocks @param {Step[]} steps @param {number} end @returns {MatchResult} */
+function describeMatch(parts, blocks, steps, end) {
+  /** @type {Record<string, Outcome>} */
+  const outcomes = {};
+  const replies = [];
+  const strays = [];
+  parts.forEach((e, j) => {
+    if (e.kind !== 'thread') return;
+    const { alt, replies: bodies = [], stray } = steps[j];
+    outcomes[e.t.id] = /** @type {Outcome} */ (alt);
+    for (const body of bodies) replies.push({ id: e.t.id, body });
+    if (stray !== undefined) strays.push({ id: e.t.id, at: stray });
+  });
+  const startOf = (/** @type {(e: Part) => boolean} */ f) => steps[parts.findIndex(f)]?.from ?? end;
+  /** @type {[number, number][]} */
+  const spans = blocks.map((b, i) => [startOf((e) => e.from >= b.from), startOf((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
+  return { ok: true, outcomes, replies, spans, strays };
 }
 
 /**
@@ -546,25 +561,25 @@ const tokensOf = (t) => [...t.matchAll(TOKEN())].map((m) => ({ w: m[0], from: /*
 /** @param {string} doc @returns {Tok[]} */
 function readerTokens(doc) {
   const s = strip(doc);
-  return tokensOf(s.text).map((t) => ({ w: t.w, from: s.map[t.from], to: s.map[t.to - 1] + 1 }));
+  return tokensOf(s.text).map((t) => ({ w: t.w, from: s.rawOffsets[t.from], to: s.rawOffsets[t.to - 1] + 1 }));
 }
 
 /**
  * The user's edits since the last pass: a token diff of the stripped baseline and checkpoint, mapped to
  * raw checkpoint offsets. A token is a word or one character of punctuation or markup, so "**" or "[[" counts. A pure
  * insertion or deletion that could shift over equal tokens keeps only the tokens every such shift changes.
- * @param {string} base baseline text, LF @param {string} cp checkpoint text, LF @returns {UserEdit[]}
+ * @param {string} base baseline text, LF @param {string} checkpointText checkpoint text, LF @returns {UserEdit[]}
  */
-export function userEdits(base, cp) {
-  const s = strip(cp), old = strip(base).text;
+export function userEdits(base, checkpointText) {
+  const s = strip(checkpointText), old = strip(base).text;
   const A = tokensOf(old), B = tokensOf(s.text);
   const a = A.map((x) => x.w), b = B.map((x) => x.w);
   const pairs = myersLcsPairs(a, b);
   const toB = new Int32Array(A.length + 1).fill(-1), keptA = new Uint8Array(A.length), keptB = new Uint8Array(B.length);
   for (const [i, j] of pairs) { toB[i] = j; keptA[i] = keptB[j] = 1; }
   toB[A.length] = B.length;
-  const rawFrom = (/** @type {number} */ j) => (j < B.length ? s.map[B[j].from] : cp.length);
-  const rawTo = (/** @type {number} */ j) => (j >= 0 ? s.map[B[j].to - 1] + 1 : 0);
+  const rawFrom = (/** @type {number} */ j) => (j < B.length ? s.rawOffsets[B[j].from] : checkpointText.length);
+  const rawTo = (/** @type {number} */ j) => (j >= 0 ? s.rawOffsets[B[j].to - 1] + 1 : 0);
   const near = (/** @type {number} */ i, /** @type {number} */ dir) => { while (i >= 0 && i < A.length && !keptA[i]) i += dir; return i < 0 ? -1 : toB[i]; };
   /** @type {UserEdit[]} */
   const out = [];
@@ -575,7 +590,7 @@ export function userEdits(base, cp) {
       const [L, R] = da < db ? [0, 0] : slide(b, keptB, ia, ib);
       if (ia + R < ib - L) {
         const from = rawFrom(ia + R), to = rawTo(ib - L - 1);
-        out.push({ kind: 'insert', from, to, text: cp.slice(from, to) });
+        out.push({ kind: 'insert', from, to, text: checkpointText.slice(from, to) });
       }
     }
     if (da < db) {
@@ -679,7 +694,7 @@ function blockCount(text) {
   const { ranges } = mask(text);
   let n = 0;
   for (let o = 0; o < text.length; ) {
-    const e = text.indexOf('\n', o), le = e < 0 ? text.length : e;
+    const le = lineEndAt(text, o);
     if (text.slice(o, le).trim()) { n++; o = blockEnd(text, o, ranges) + 1; } else o = le + 1;
   }
   return n;
@@ -709,13 +724,12 @@ function addedBlocks(before, after, blocks, { outcomes, spans }) {
 }
 
 /**
- * The whole finish check.
  * @param {string} before checkpoint text, LF @param {string} after edited text, LF
  * @param {UserEdit[]} [edits] userEdits(baseline, before), or none on a first pass
- * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[], callouts: number}}
+ * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[]}}
  */
 export function guard(before, after, edits = []) {
-  const parsed = parseNote(before), parsedAfter = parseNote(after);
+  const parsed = parseUniqueThreads(before), parsedAfter = parseUniqueThreads(after);
   const userBefore = userText(before, parsed), userAfter = userText(after, parsedAfter);
   /** @type {Problem[]} */
   const problems = [];
@@ -734,10 +748,10 @@ export function guard(before, after, edits = []) {
   if (!r.ok) {
     const m = r.mismatch;
     if (!problems.length) problems.push({ code: 'MISMATCH', ...m, message: `line ${m.line}: expected ${JSON.stringify(m.expected)} but found ${JSON.stringify(m.actual)} after ${JSON.stringify(m.context)}` });
-    return { threads, problems, callouts: 0 };
+    return { threads, problems };
   }
   const shape = addedBlocks(before, after, pattern.blocks, r);
-  if (shape.length) return { threads, problems: problems.length ? problems : shape, callouts: r.callouts };
+  if (shape.length) return { threads, problems: problems.length ? problems : shape };
   for (const t of threads) {
     if (t.status === 'open' && t.outcome === 'same') problems.push({ code: 'UNADDRESSED', id: t.id, message: `cc-${t.id} (${t.kind}) is still open` });
     if (t.status === 'waiting' && t.outcome !== 'same') problems.push({ code: 'WAITING_TOUCHED', id: t.id, message: `cc-${t.id} waits on the user but was ${t.outcome}` });
@@ -746,5 +760,5 @@ export function guard(before, after, edits = []) {
   for (const rep of r.replies) {
     if (encode(decode(rep.body)) !== rep.body) problems.push({ code: 'BADREPLY', id: rep.id, message: `cc-${rep.id} reply body is not encoded; use the encode command: ${JSON.stringify(rep.body.slice(0, EXCERPT))}` });
   }
-  return { threads, problems, callouts: r.callouts };
+  return { threads, problems };
 }

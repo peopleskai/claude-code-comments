@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Obsidian plugin + Claude Code /doc-iterate skill: leave questions, comments and research requests on a note for Claude Code to address.",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "tsc --noEmit -p plugin && node plugin/esbuild.config.mjs",
     "test": "node --test \"test/unit/*.test.mjs\"",

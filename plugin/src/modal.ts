@@ -136,9 +136,8 @@ export class CommentModal extends Modal {
     this.ta.addEventListener('input', syncSave);
     syncSave();
 
-    // Ctrl/Cmd+Enter anywhere in the window goes through the scope. It always consumes the key, even when it does
-    // nothing (None on a button, or an IME composition), so the app's own Mod+Enter hotkey never reaches the editor
-    // behind. Plain Enter counts only in the textarea, so a focused button still clicks.
+    // The scope takes Ctrl/Cmd+Enter anywhere in the window. Plain Enter counts only in the textarea, so a focused
+    // button still clicks.
     const onEnter = (evt: KeyboardEvent): boolean => {
       const action = enterAction(evt, this.settings.saveKey, Platform.isMacOS);
       if (action === 'save') this.save();

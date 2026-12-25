@@ -1,4 +1,3 @@
-// U8 (DESIGN §4): the finish guard on hand-built before/after pairs, plus its speed on a large note, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guard, userEdits } from '../../skill/doc-iterate/guard.mjs';
@@ -96,9 +95,7 @@ for (const form of FORMS) {
     const before = f('Prices rose ==12% in 2024=={>>cc-r1r1 research: verify this<<} last year.\n\n> [!info] Research: prices\n> Older findings.\n\nNext para.\n');
     const callout = '\n\n> [!info] Research: prices\n> CPI data shows 11.8%.\n> Sources: [BLS](https://www.bls.gov)';
     const after = `Prices rose 12% in 2024 last year.${callout}\n\n> [!info] Research: prices\n> Older findings.\n\nNext para.\n`;
-    const r = passes(before, after);
-    assert.deepEqual(outcomes(r), { r1r1: 'resolved' });
-    assert.equal(r.callouts, 1);
+    assert.deepEqual(outcomes(passes(before, after)), { r1r1: 'resolved' });
     const misplaced = `Prices rose 12% in 2024 last year.\n\n> [!info] Research: prices\n> Older findings.${callout}\n\nNext para.\n`;
     assert.deepEqual(codes(guard(before, misplaced)), ['MISMATCH']);
   });
@@ -182,7 +179,7 @@ for (const form of FORMS) {
     assert.deepEqual(outcomes(passes(booked, tripsWith('Day trips: Sintra, Óbidos.'))), { c2a1: 'resolved', q2b2: 'resolved' });
   });
 
-  // Interrogate round (DESIGN §8): USER_EDIT_LOST compares tokens, never substrings.
+  // USER_EDIT_LOST compares tokens, never substrings.
   const lostOf = (last, before, after) => guard(before, after, userEdits(last, before)).problems.map(({ code, kind, text }) => `${code} ${kind} ${text}`);
 
   t('U8 USER_EDIT_LOST B: an inserted short word is a whole token, so "nothing" does not keep "not"', () => {

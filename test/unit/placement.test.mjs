@@ -1,4 +1,3 @@
-// U5-U6 (DESIGN §4): placement cases and the insert/strip round-trip property, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { anchorRaw, blockStart, decode, insertChanges, mask, newId, parse, removeString, serializeNote, strip, threadRemoveChanges } from '../../skill/doc-iterate/ccformat.mjs';
@@ -22,7 +21,7 @@ const span = (doc, s) => {
 };
 const lineEndOf = (doc, s) => span(doc, s)[1];
 
-for (const form of FORMS) test(`U5 placement: each §1.3 row and named case (${form})`, () => {
+for (const form of FORMS) test(`U5 placement: each row and named case (${form})`, () => {
   const inline = [
     ['trimmed plain text', 'She walked slowly to the door.', ' walked ', 'walked'],
     ['task list prefix clamped', '- [ ] buy milk today', '- [ ] buy milk', 'buy milk'],
@@ -85,7 +84,6 @@ for (const form of FORMS) test(`U5 placement: each §1.3 row and named case (${f
   assert.equal(place(doc, 2, 2, form), null, 'no selection, cursor outside every anchor');
 });
 
-// The interrogate round's root causes (DESIGN §8), one test each, from their repros.
 const added = (doc, sel, form, kind = 'comment', body = 'x') => {
   const p = place(doc, ...span(doc, sel), form);
   return { p, out: p && p.type !== 'existing' ? apply(doc, insertChanges(doc, p, kind, body, 'ab12')) : null };
@@ -383,9 +381,9 @@ for (const mode of [...FORMS, 'mixed']) test(`U6 property: 300 random notes x ra
 
       const s = strip(out);
       assert.equal(s.text, doc, ctx);
-      assert.equal(s.map.length, s.text.length + 1, ctx);
-      assert.equal(s.map[s.text.length], out.length, ctx);
-      for (let i = 0; i < s.text.length; i++) assert.ok(out[s.map[i]] === s.text[i] && (i === 0 || s.map[i] > s.map[i - 1]), ctx);
+      assert.equal(s.rawOffsets.length, s.text.length + 1, ctx);
+      assert.equal(s.rawOffsets[s.text.length], out.length, ctx);
+      for (let i = 0; i < s.text.length; i++) assert.ok(out[s.rawOffsets[i]] === s.text[i] && (i === 0 || s.rawOffsets[i] > s.rawOffsets[i - 1]), ctx);
       assert.deepEqual(tables(out), tables(doc), ctx);
 
       assert.equal(apply(out, threadRemoveChanges(out, t)), cur, ctx);

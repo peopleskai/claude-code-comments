@@ -1,4 +1,4 @@
-import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
+import { ANCHOR, FORMS, HEADING, ITEM, blockEnd, blockStart, col, encode, lineEndAt, lineStartAt, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form, Placement, Thread } from '../../skill/doc-iterate/ccformat.mjs';
 
 /** One container prefix: a quote marker, a callout header, a list marker, a task box or a footnote label. */
@@ -14,6 +14,10 @@ const EMBED = /^!\[\[[^\]\n]*\]\][ \t]*\r?$/;
 const DELIM_ROW = /^(?=.*\|)[ \t|:-]*-[ \t|:-]*\r?$/;
 const QUOTE = /^\[on "((?:[^"\\]|\\[\s\S])*)"\] /;
 
+type Masked = ReturnType<typeof mask>;
+
+const lineOf = (doc: string, o: number) => doc.slice(0, o).split('\n').length - 1;
+
 export const hits = (threads: Thread[], from: number, to: number): Thread[] =>
   threads.filter(({ anchor: x }) => (from === to ? x.from <= from && from <= x.to : from < x.to && x.from < to));
 
@@ -28,31 +32,30 @@ export function place(doc: string, from: number, to: number, form: Form): Placem
   if (hit) return { type: 'existing', thread: hit };
   if (from === to) return null;
   const lines = doc.split('\n');
-  const lineOf = (o: number) => doc.slice(0, o).split('\n').length - 1;
-  const { text: masked, ranges } = mask(doc);
+  const masked = mask(doc), { ranges } = masked;
   let a = from, b = to;
   const trim = () => {
     while (a < b && /\s/.test(doc[a])) a++;
     while (b > a && /\s/.test(doc[b - 1])) b--;
   };
   trim();
-  const li = lineOf(a), ls = doc.lastIndexOf('\n', a - 1) + 1, line = lines[li];
+  const ls = lineStartAt(doc, a), line = doc.slice(ls, lineEndAt(doc, a));
   if (b <= ls + line.length) {
     const p = stripContainers(line);
     a = Math.max(a, ls + p.len);
     const id = BLOCK_ID.exec(line);
     if (id) b = Math.min(b, ls + id.index);
     trim();
-    if (a < b && !p.hr && inlineOk(doc, masked, ranges, a, b, lines, li, ls, p.rest, form)) return { type: 'inline', from: a, to: b, form };
+    if (a < b && !p.hr && inlineOk(doc, masked, a, b, form)) return { type: 'inline', from: a, to: b, form };
   }
   // The end of the first block, from the selection's own, that a blank line or EOF follows, so the anchor's paragraph
   // never runs into the next line (a "---" under it would make it a heading, a "2." list or a table would become text).
-  const blankAfter = (e: number) => !lines[lineOf(e) + 1]?.trim();
+  const blankAfter = (e: number) => !lines[lineOf(doc, e) + 1]?.trim();
   let afterOffset = blockEnd(doc, a < b ? b - 1 : from, ranges);
   while (afterOffset < doc.length && !blankAfter(afterOffset)) afterOffset = blockEnd(doc, afterOffset + 1, ranges);
   const sel = Array.from(a < b ? doc.slice(a, b) : doc.slice(from, to).trim()).slice(0, 80).join('');
   const quote = `&#91;on "${encode(sel.replace(/["\\]/g, '\\$&'))}"&#93; `;
-  return { type: 'point', afterOffset, indent: indentFor(lines, lineOf(afterOffset), lineOf(blockStart(doc, afterOffset, ranges))), quote };
+  return { type: 'point', afterOffset, indent: indentFor(lines, lineOf(doc, afterOffset), lineOf(doc, blockStart(doc, afterOffset, ranges))), quote };
 }
 
 function stripContainers(line: string): { len: number; rest: string; hr: boolean } {
@@ -68,23 +71,25 @@ function stripContainers(line: string): { len: number; rest: string; hr: boolean
   }
 }
 
-function inlineOk(doc: string, masked: string, ranges: [number, number][], a: number, b: number, lines: string[], li: number, ls: number, rest: string, form: Form): boolean {
-  const text = doc.slice(a, b), line = lines[li];
+/** Whether an inline anchor fits around doc[a, b), a trimmed selection within one line. */
+function inlineOk(doc: string, masked: Masked, a: number, b: number, form: Form): boolean {
+  const { ranges } = masked;
+  const text = doc.slice(a, b), ls = lineStartAt(doc, a), line = doc.slice(ls, lineEndAt(doc, a)), { rest } = stripContainers(line);
   if (ranges.some(([x, y]) => x < b && y > a)) return false;
-  if (HEADING.test(rest) || EMBED.test(rest) || setext(lines, li)) return false;
+  if (HEADING.test(rest) || EMBED.test(rest) || setext(doc.split('\n'), lineOf(doc, a))) return false;
   const start = blockStart(doc, a, ranges), end = blockEnd(doc, a, ranges);
   // Obsidian's table editor pads a column when a cell changes, so no comment goes inside a table.
   if (doc.slice(start, end).split('\n').some((l) => DELIM_ROW.test(stripContainers(l).rest))) return false;
   if (text.includes('|') || CRITIC.test(text)) return false;
-  for (const m of masked.slice(start, end).matchAll(USER_CRITIC())) if (start + m.index < b && a < start + m.index + m[0].length) return false;
-  if (!pairs(doc, masked, ranges, start, a, b, form)) return false;
+  for (const m of masked.text.slice(start, end).matchAll(USER_CRITIC())) if (start + m.index < b && a < start + m.index + m[0].length) return false;
+  if (!highlightsStayPaired(doc, masked, start, a, b, form)) return false;
   for (const s of line.matchAll(INLINE)) {
     const x = ls + s.index, y = x + s[0].length;
     if ((x < a && a < y) || (x < b && b < y)) return false;
   }
   const [open, close] = FORMS[form];
   const probe = `${open}${text}${close}${serializeNote('0000', 'comment', 'x')}`;
-  const m = RUN().exec(probe);
+  const m = ANCHOR().exec(probe);
   return !!m && m.index === 0 && m[0].length === probe.length && (m[1] ?? m[2]) === text;
 }
 
@@ -94,13 +99,13 @@ function inlineOk(doc: string, masked: string, ranges: [number, number][], a: nu
  * when the text has no "==" and no unbalanced marker that reorders the pairing, neither == is escaped or touches an "=",
  * and an even number of == comes before the anchor in its paragraph.
  */
-function pairs(doc: string, masked: string, ranges: [number, number][], start: number, a: number, b: number, form: Form): boolean {
+function highlightsStayPaired(doc: string, masked: Masked, start: number, a: number, b: number, form: Form): boolean {
   if (/^=|=$|==/.test(doc.slice(a, b)) || escaped(doc, b) || unbalanced(doc, a, b)) return false;
   if (form === 'plain' && (doc[a - 1] === '=' || doc[b] === '=' || escaped(doc, a))) return false;
   // A line right after a quote may be a lazy continuation of the quote's paragraph, so count from both starts.
-  const prev = doc.slice(doc.lastIndexOf('\n', start - 2) + 1, Math.max(start - 1, 0));
-  const starts = start > 0 && /^[ \t]*>/.test(prev) ? [start, blockStart(doc, start - 1, ranges)] : [start];
-  return starts.every((s) => delimsBefore(masked, s, a) % 2 === 0);
+  const afterQuote = start > 0 && /^[ \t]*>/.test(doc.slice(lineStartAt(doc, start - 1), start - 1));
+  const starts = afterQuote ? [start, blockStart(doc, start - 1, masked.ranges)] : [start];
+  return starts.every((s) => delimsBefore(masked.text, s, a) % 2 === 0);
 }
 
 function escaped(doc: string, i: number): boolean {

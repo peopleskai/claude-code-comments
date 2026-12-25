@@ -6,13 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { anchorRaw, encode, removeString, strip } from './ccformat.mjs';
-import { buildPattern, conflictLine, guard, parseNote, similarity, userEdits } from './guard.mjs';
+import { buildPattern, conflictLine, guard, parseUniqueThreads, similarity, userEdits } from './guard.mjs';
 
 class Refusal extends Error {}
 
 const LOCKED = /Unable to create '[^']*\.lock'|\.lock': File exists/;
 const ZERO = '0'.repeat(40);
-/** Obsidian's trash folder: notes there are deleted. */
 const TRASH = /^\.trash\//;
 /** The least similarity at which a record on another path counts as the same note. */
 const MIN_SAME_NOTE_SIMILARITY = 0.5;
@@ -38,16 +37,20 @@ function gitAt(cwd) {
   };
 }
 
-/** @typedef {{note: string, vault: string, P: string, git: ReturnType<typeof gitAt>, gitDir: string, dir: string, key: string}} Ctx */
+/** @typedef {{note: string, vault: string, repoPath: string, git: ReturnType<typeof gitAt>, gitDir: string, dir: string, key: string}} Ctx */
+
+/** @param {string} dir */
+function repoRoot(dir) {
+  const top = gitAt(dir)(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
+  return top.status === 0 ? fs.realpathSync.native(top.stdout.trim()) : null;
+}
 
 function vaults() {
   /** @type {string[]} */
   const out = [];
   for (const dir of [process.cwd(), path.dirname(fs.realpathSync.native(fileURLToPath(import.meta.url)))]) {
-    const top = gitAt(dir)(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-    if (top.status !== 0) continue;
-    const vault = fs.realpathSync.native(top.stdout.trim());
-    if (!out.includes(vault)) out.push(vault);
+    const vault = repoRoot(dir);
+    if (vault && !out.includes(vault)) out.push(vault);
   }
   return out;
 }
@@ -73,14 +76,14 @@ function resolveName(name) {
 }
 
 /**
- * P as the index holds it. On a case-insensitive vault (core.ignorecase) a case-only rename leaves the index with the old
+ * repoPath as the index holds it. On a case-insensitive vault (core.ignorecase) a case-only rename leaves the index with the old
  * case, and committing the new case would add a second path beside it.
- * @param {ReturnType<typeof gitAt>} git @param {string} P
+ * @param {ReturnType<typeof gitAt>} git @param {string} repoPath
  */
-function indexPath(git, P) {
-  if (git(['config', '--bool', 'core.ignorecase'], { ok: [0, 1] }).stdout.trim() !== 'true') return P;
-  const held = git(['ls-files', '-z', '--', `:(icase,literal)${P}`], { env: { GIT_LITERAL_PATHSPECS: '0' } }).stdout.split('\0').filter((f) => f.toLowerCase() === P.toLowerCase());
-  return held.length && !held.includes(P) ? held[0] : P;
+function indexPath(git, repoPath) {
+  if (git(['config', '--bool', 'core.ignorecase'], { ok: [0, 1] }).stdout.trim() !== 'true') return repoPath;
+  const held = git(['ls-files', '-z', '--', `:(icase,literal)${repoPath}`], { env: { GIT_LITERAL_PATHSPECS: '0' } }).stdout.split('\0').filter((f) => f.toLowerCase() === repoPath.toLowerCase());
+  return held.length && !held.includes(repoPath) ? held[0] : repoPath;
 }
 
 /** @param {string} note a path, or a note name @returns {Ctx} */
@@ -89,15 +92,14 @@ function locate(note) {
   const abs = fs.existsSync(given) ? given : resolveName(note);
   if (!fs.statSync(abs).isFile()) throw new Refusal(`not a file: ${abs}`);
   const real = fs.realpathSync.native(abs);
-  const top = gitAt(path.dirname(real))(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-  if (top.status !== 0) throw new Refusal(`the note is not in a git repository: ${real}`);
-  const vault = fs.realpathSync.native(top.stdout.trim());
+  const vault = repoRoot(path.dirname(real));
+  if (!vault) throw new Refusal(`the note is not in a git repository: ${real}`);
   const rel = path.relative(vault, real).split(path.sep).join('/');
   if (rel.startsWith('../') || path.isAbsolute(rel)) throw new Refusal(`the note is outside ${vault}`);
   const git = gitAt(vault);
-  const P = indexPath(git, rel);
+  const repoPath = indexPath(git, rel);
   const gitDir = git(['rev-parse', '--absolute-git-dir']).stdout.trim();
-  return { note: real, vault, P, git, gitDir, dir: path.join(gitDir, 'doc-iterate'), key: createHash('sha1').update(P).digest('hex') };
+  return { note: real, vault, repoPath, git, gitDir, dir: path.join(gitDir, 'doc-iterate'), key: createHash('sha1').update(repoPath).digest('hex') };
 }
 
 /** @param {Ctx} ctx */
@@ -105,7 +107,7 @@ const readNote = (ctx) => lf(fs.readFileSync(ctx.note, 'utf8'));
 
 /** @param {Ctx} ctx @param {{content: boolean}} o */
 function preflight(ctx, { content }) {
-  const { git, gitDir, P } = ctx;
+  const { git, gitDir, repoPath } = ctx;
   if (git(['rev-parse', '--verify', '-q', 'HEAD'], { ok: [0, 1, 128] }).status !== 0) throw new Refusal('HEAD is unborn: the vault needs a first commit');
   for (const f of ['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply']) {
     if (fs.existsSync(path.join(gitDir, f))) throw new Refusal(`the vault is in the middle of a git operation (${f}); finish or abort it first`);
@@ -113,20 +115,20 @@ function preflight(ctx, { content }) {
   if (git(['ls-files', '-u']).stdout.trim()) throw new Refusal('the vault index has unmerged paths');
   const conflict = content ? conflictLine(readNote(ctx)) : 0;
   if (conflict) throw new Refusal(`the note has conflict markers (line ${conflict})`);
-  if (git(['check-ignore', '-q', '--', P], { ok: [0, 1], env: { GIT_LITERAL_PATHSPECS: '0' } }).status === 0) throw new Refusal('the note is gitignored');
+  if (git(['check-ignore', '-q', '--', repoPath], { ok: [0, 1], env: { GIT_LITERAL_PATHSPECS: '0' } }).status === 0) throw new Refusal('the note is gitignored');
 }
 
 /** @param {Ctx} ctx @param {string} rev */
 function treeEntry(ctx, rev) {
-  const m = /^(\d{6}) blob ([0-9a-f]{40})\t([^\0]*)\0/.exec(ctx.git(['ls-tree', '-z', rev, '--', ctx.P]).stdout);
-  return m && m[3] === ctx.P ? { mode: m[1], blob: m[2] } : null;
+  const m = /^(\d{6}) blob ([0-9a-f]{40})\t([^\0]*)\0/.exec(ctx.git(['ls-tree', '-z', rev, '--', ctx.repoPath]).stdout);
+  return m && m[3] === ctx.repoPath ? { mode: m[1], blob: m[2] } : null;
 }
 
 /** @param {Ctx} ctx @param {string} blob */
 const catBlob = (ctx, blob) => lf(ctx.git(['cat-file', '-p', blob]).stdout);
 
 /** @param {Ctx} ctx */
-const hashNote = (ctx) => ctx.git(['hash-object', '-w', '--', ctx.P]).stdout.trim();
+const hashNote = (ctx) => ctx.git(['hash-object', '-w', '--', ctx.repoPath]).stdout.trim();
 
 /** @param {string} body */
 function trailers(body) {
@@ -162,13 +164,13 @@ function catBlobs(ctx, blobs) {
  * Blob is one of its blobs (or the snapshot). The lineage stops at a deletion, and git finds no rename for a small note
  * that also changed or for a rename not committed yet. So when no record is linked, the newest record on any path whose
  * text is similar enough to the snapshot (MIN_SAME_NOTE_SIMILARITY) is the baseline, marked by: 'content'.
- * @param {Ctx} ctx @param {string} cpb @param {string} cp the snapshot's text
+ * @param {Ctx} ctx @param {string} checkpointBlob @param {string} checkpointText the snapshot's text
  * @returns {{commit: string, blob: string, path: string, by: 'history'|'content'} | null}
  */
-function findBaseline(ctx, cpb, cp) {
-  const { git, P } = ctx;
-  const paths = new Set([P]), blobs = new Set();
-  const raw = git(['log', '--follow', '-M', '--raw', '--no-abbrev', '-z', '--format=%x1e%H', '--', P]).stdout;
+function findBaseline(ctx, checkpointBlob, checkpointText) {
+  const { git, repoPath } = ctx;
+  const paths = new Set([repoPath]), blobs = new Set();
+  const raw = git(['log', '--follow', '-M', '--raw', '--no-abbrev', '-z', '--format=%x1e%H', '--', repoPath]).stdout;
   lineage: for (const chunk of raw.split('\x1e').slice(1)) {
     const f = chunk.split('\0');
     for (let i = 1; i < f.length; ) {
@@ -193,12 +195,12 @@ function findBaseline(ctx, cpb, cp) {
     const blob = t['Doc-Iterate-Blob'], p = t['Doc-Iterate-Path'];
     if (blob && p) records.push({ commit, blob, path: p });
   }
-  const linked = records.find((r) => paths.has(r.path) && (blobs.has(r.blob) || r.blob === cpb));
+  const linked = records.find((r) => paths.has(r.path) && (blobs.has(r.blob) || r.blob === checkpointBlob));
   if (linked) return { ...linked, by: 'history' };
   const free = (/** @type {string} */ p) => { const f = path.join(ctx.vault, p); return !fs.existsSync(f) || fs.realpathSync.native(f) === ctx.note; };
   const candidates = records.filter((r) => free(r.path));
   const texts = catBlobs(ctx, [...new Set(candidates.map((r) => r.blob))]);
-  const alike = candidates.find((r) => texts.has(r.blob) && similarity(/** @type {string} */ (texts.get(r.blob)), cp, MIN_SAME_NOTE_SIMILARITY) >= MIN_SAME_NOTE_SIMILARITY);
+  const alike = candidates.find((r) => texts.has(r.blob) && similarity(/** @type {string} */ (texts.get(r.blob)), checkpointText, MIN_SAME_NOTE_SIMILARITY) >= MIN_SAME_NOTE_SIMILARITY);
   return alike ? { ...alike, by: 'content' } : null;
 }
 
@@ -206,7 +208,7 @@ function findBaseline(ctx, cpb, cp) {
  * @param {Ctx} ctx @param {string} blob @param {string} message @param {string[]} warnings
  */
 function commitBlob(ctx, blob, message, warnings) {
-  const { git, P } = ctx;
+  const { git, repoPath } = ctx;
   fs.mkdirSync(ctx.dir, { recursive: true });
   const index = path.join(ctx.dir, `index.${process.pid}.tmp`);
   let race = process.env.DOC_ITERATE_TEST_RACE === '1';
@@ -217,7 +219,7 @@ function commitBlob(ctx, blob, message, warnings) {
     let tree;
     try {
       git(['read-tree', old], { env });
-      git(['update-index', '--add', '--cacheinfo', mode, blob, P], { env });
+      git(['update-index', '--add', '--cacheinfo', mode, blob, repoPath], { env });
       tree = git(['write-tree'], { env }).stdout.trim();
     } finally {
       fs.rmSync(index, { force: true });
@@ -229,7 +231,7 @@ function commitBlob(ctx, blob, message, warnings) {
     }
     const r = git(['update-ref', '-m', 'doc-iterate', 'HEAD', next, old], { ok: [0, 1, 128] });
     if (r.status === 0) {
-      if (git(['reset', '-q', '--', P], { ok: [0, 1, 128] }).status > 1) warnings.push(`could not align the index for ${P}; run "git reset -q -- ${P}"`);
+      if (git(['reset', '-q', '--', repoPath], { ok: [0, 1, 128] }).status > 1) warnings.push(`could not align the index for ${repoPath}; run "git reset -q -- ${repoPath}"`);
       return next;
     }
     if (!/but expected/.test(r.stderr) || attempt === 5) throw new Refusal(`could not move HEAD: ${r.stderr.trim().split('\n').pop()}`);
@@ -289,7 +291,7 @@ function userDiff(ctx, base, now, header) {
  * prevThreadEnd when it can, since the text before a thread changes when the thread resolves.
  * @param {string} doc @param {number} at @param {number} prevThreadEnd end of the last thread before at, or 0
  */
-function contextBefore(doc, at, prevThreadEnd) {
+function uniqueTextBefore(doc, at, prevThreadEnd) {
   const unique = (/** @type {string} */ s) => { const i = doc.indexOf(s); return i >= 0 && doc.indexOf(s, i + 1) < 0; };
   for (const lo of prevThreadEnd < at ? [prevThreadEnd, 0] : [0]) {
     for (let k = Math.min(at - lo, 24); k > 0; k = k === at - lo ? 0 : Math.min(at - lo, k * 2)) {
@@ -308,41 +310,41 @@ function start(note, refresh) {
   const session = readSession(ctx);
   if (refresh && !session) throw new Refusal('--refresh needs an earlier start for this note');
   if (!refresh && session) warnings.push('an earlier run did not finish; its partial edits now count as yours');
-  const cpb = hashNote(ctx);
-  const cp = catBlob(ctx, cpb);
-  const parsed = parseNote(cp);
+  const checkpointBlob = hashNote(ctx);
+  const checkpointText = catBlob(ctx, checkpointBlob);
+  const parsed = parseUniqueThreads(checkpointText);
   const open = parsed.threads.filter((t) => t.status === 'open');
   if (!open.length) {
     const bad = parsed.malformed.length;
-    return { code: 1, out: { ok: false, vault: ctx.vault, path: ctx.P, message: bad ? `no open comments, but ${bad} malformed (see malformed)` : 'no open comments', waiting: parsed.threads.length, malformed: parsed.malformed } };
+    return { code: 1, out: { ok: false, vault: ctx.vault, path: ctx.repoPath, message: bad ? `no open comments, but ${bad} malformed (see malformed)` : 'no open comments', waiting: parsed.threads.length, malformed: parsed.malformed } };
   }
 
-  const baseline = findBaseline(ctx, cpb, cp);
+  const baseline = findBaseline(ctx, checkpointBlob, checkpointText);
   const head = treeEntry(ctx, 'HEAD');
-  const checkpoint = head?.blob === cpb ? ctx.git(['rev-parse', 'HEAD']).stdout.trim() : commitBlob(ctx, cpb, `doc-iterate: checkpoint ${path.posix.basename(ctx.P)}\n`, warnings);
+  const checkpoint = head?.blob === checkpointBlob ? ctx.git(['rev-parse', 'HEAD']).stdout.trim() : commitBlob(ctx, checkpointBlob, `doc-iterate: checkpoint ${path.posix.basename(ctx.repoPath)}\n`, warnings);
   const base = baseline ? catBlob(ctx, baseline.blob) : '';
-  const header = !baseline ? null : baseline.by === 'content' ? `Baseline found by content: ${baseline.path}` : baseline.path !== ctx.P ? `Renamed from ${baseline.path}` : null;
-  const diff = baseline ? userDiff(ctx, base, cp, header) : null;
+  const header = !baseline ? null : baseline.by === 'content' ? `Baseline found by content: ${baseline.path}` : baseline.path !== ctx.repoPath ? `Renamed from ${baseline.path}` : null;
+  const diff = baseline ? userDiff(ctx, base, checkpointText, header) : null;
 
-  const pattern = buildPattern(cp, parsed);
+  const pattern = buildPattern(checkpointText, parsed);
   const threads = parsed.threads.map((t) => {
-    const remove = removeString(cp, t);
+    const remove = removeString(checkpointText, t);
     /** @type {Record<string, unknown>} */
-    const out = { id: t.id, kind: t.kind, status: t.status, line: t.anchor.line, point: t.anchor.point, text: t.anchor.text ?? '', notes: t.anchor.notes.map((n) => ({ kind: n.kind, body: n.body })), raw: anchorRaw(cp, t), remove };
+    const out = { id: t.id, kind: t.kind, status: t.status, line: t.anchor.line, point: t.anchor.point, text: t.anchor.text ?? '', notes: t.anchor.notes.map((n) => ({ kind: n.kind, body: n.body })), raw: anchorRaw(checkpointText, t), remove };
     const block = t.kind === 'comment' && pattern.blocks.find((b) => b.ids.includes(t.id));
-    if (block) out.block = cp.slice(block.from, block.to);
+    if (block) out.block = checkpointText.slice(block.from, block.to);
     const r = pattern.research.find((x) => x.id === t.id);
     if (r) {
       const prevThreadEnd = Math.max(0, ...pattern.slots.filter((s) => s.kind === 'thread' && s.to <= r.insertAt).map((s) => s.to));
-      out.insertAt = contextBefore(cp, r.insertAt, prevThreadEnd);
+      out.insertAt = uniqueTextBefore(checkpointText, r.insertAt, prevThreadEnd);
       out.indent = r.indent;
     }
     return out;
   });
-  writeSession(ctx, { P: ctx.P, CPB: cpb, checkpoint, baseline, ids: Object.fromEntries(parsed.threads.map((t) => [t.id, t.status])), userEdits: baseline ? userEdits(base, cp) : [], started: new Date().toISOString() });
+  writeSession(ctx, { P: ctx.repoPath, CPB: checkpointBlob, checkpoint, baseline, ids: Object.fromEntries(parsed.threads.map((t) => [t.id, t.status])), userEdits: baseline ? userEdits(base, checkpointText) : [], started: new Date().toISOString() });
   return {
     code: 0,
-    out: { ok: true, vault: ctx.vault, path: ctx.P, checkpoint, blob: cpb, baseline, userDiff: diff ? diff.display : null, diffFile: diff ? diff.diffFile : null, threads, malformed: parsed.malformed, warnings },
+    out: { ok: true, vault: ctx.vault, path: ctx.repoPath, checkpoint, blob: checkpointBlob, baseline, userDiff: diff ? diff.display : null, diffFile: diff ? diff.diffFile : null, threads, malformed: parsed.malformed, warnings },
     outFile: outFileOf(ctx),
   };
 }
@@ -350,30 +352,30 @@ function start(note, refresh) {
 /** @param {string} note @param {{summary?: string, abandon: boolean}} o */
 function finish(note, { summary, abandon }) {
   const ctx = locate(note);
-  if (abandon) return { code: 0, out: { ok: true, abandoned: true, hadSession: dropSession(ctx), path: ctx.P }, outFile: outFileOf(ctx) };
+  if (abandon) return { code: 0, out: { ok: true, abandoned: true, hadSession: dropSession(ctx), path: ctx.repoPath }, outFile: outFileOf(ctx) };
   preflight(ctx, { content: false });
   const session = readSession(ctx);
-  if (!session || session.P !== ctx.P) throw new Refusal('no session for this note: run start first');
+  if (!session || session.P !== ctx.repoPath) throw new Refusal('no session for this note: run start first');
   /** @type {string[]} */
   const warnings = [];
   const after = readNote(ctx);
   const g = guard(catBlob(ctx, session.CPB), after, session.userEdits);
   const threads = g.threads.map((t) => ({ id: t.id, outcome: t.outcome }));
-  if (g.problems.length) return { code: 3, out: { ok: false, path: ctx.P, threads, problems: g.problems, warnings }, outFile: outFileOf(ctx) };
+  if (g.problems.length) return { code: 3, out: { ok: false, path: ctx.repoPath, threads, problems: g.problems, warnings }, outFile: outFileOf(ctx) };
   const blob = hashNote(ctx);
   if (catBlob(ctx, blob) !== after) {
-    return { code: 3, out: { ok: false, path: ctx.P, threads, problems: [{ code: 'MISMATCH', message: 'the note changed while finish ran; Read it again and rerun finish' }], warnings } };
+    return { code: 3, out: { ok: false, path: ctx.repoPath, threads, problems: [{ code: 'MISMATCH', message: 'the note changed while finish ran; Read it again and rerun finish' }], warnings } };
   }
   const count = (/** @type {string} */ o) => threads.filter((t) => t.outcome === o).length;
   const text = summary ? lf(fs.readFileSync(path.resolve(summary), 'utf8')).trim() : '';
   const message = [
-    `doc-iterate: ${path.posix.basename(ctx.P)}: ${count('resolved')} resolved, ${count('replied')} replied`,
+    `doc-iterate: ${path.posix.basename(ctx.repoPath)}: ${count('resolved')} resolved, ${count('replied')} replied`,
     ...(text ? [text] : []),
-    `Doc-Iterate-Path: ${ctx.P}\nDoc-Iterate-Blob: ${blob}\nDoc-Iterate-Checkpoint: ${session.CPB}`,
+    `Doc-Iterate-Path: ${ctx.repoPath}\nDoc-Iterate-Blob: ${blob}\nDoc-Iterate-Checkpoint: ${session.CPB}`,
   ].join('\n\n') + '\n';
   const commit = commitBlob(ctx, blob, message, warnings);
   dropSession(ctx);
-  return { code: 0, out: { ok: true, path: ctx.P, checkpoint: session.checkpoint, commit, blob, threads, warnings, problems: [] }, outFile: outFileOf(ctx) };
+  return { code: 0, out: { ok: true, path: ctx.repoPath, checkpoint: session.checkpoint, commit, blob, threads, warnings, problems: [] }, outFile: outFileOf(ctx) };
 }
 
 /** @param {string} vault */
@@ -382,7 +384,7 @@ function notesIn(vault) {
   const notes = [];
   for (const rel of r.stdout.split('\0').filter((f) => /\.md$/i.test(f) && !TRASH.test(f))) {
     const abs = path.join(vault, rel);
-    const { threads, malformed } = parseNote(lf(fs.readFileSync(abs, 'utf8')));
+    const { threads, malformed } = parseUniqueThreads(lf(fs.readFileSync(abs, 'utf8')));
     const open = threads.filter((t) => t.status === 'open').length;
     if (open || malformed.length) notes.push({ path: abs, open, waiting: threads.length - open, malformed, mtime: fs.statSync(abs).mtimeMs });
   }
@@ -394,9 +396,9 @@ function notesIn(vault) {
 function find(dir) {
   let all = vaults();
   if (dir) {
-    const top = gitAt(path.resolve(dir))(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-    if (top.status !== 0) throw new Refusal(`not in a git repository: ${path.resolve(dir)}`);
-    all = [fs.realpathSync.native(top.stdout.trim())];
+    const vault = repoRoot(path.resolve(dir));
+    if (!vault) throw new Refusal(`not in a git repository: ${path.resolve(dir)}`);
+    all = [vault];
   }
   if (!all.length) throw new Refusal(`not in a git repository, and neither is the skill folder: ${process.cwd()}`);
   /** @type {{vault: string, notes: ReturnType<typeof notesIn>}[]} */

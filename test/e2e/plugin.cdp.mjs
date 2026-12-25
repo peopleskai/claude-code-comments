@@ -1,8 +1,8 @@
-// plugin.cdp.mjs: E1-E13 (DESIGN §4), X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (the interrogate
-// round's root causes T-X, DESIGN §8) against a real, isolated Obsidian driven over CDP with trusted input.
-// usage: node test/e2e/plugin.cdp.mjs   (Windows, Obsidian installed in %LOCALAPPDATA%\Programs\Obsidian)
+// plugin.cdp.mjs: E1-E13, X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (regressions) against a real,
+// isolated Obsidian driven over CDP with trusted input.
+// usage: node test/e2e/plugin.cdp.mjs   (set OBSIDIAN to the executable when it is not in a usual install folder)
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +11,18 @@ import { parse, strip } from '../../skill/doc-iterate/ccformat.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const outDir = path.join(root, 'test/e2e/out');
-const OBSIDIAN = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Obsidian', 'Obsidian.exe');
+const OBSIDIAN = process.env.OBSIDIAN ?? [
+  path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Obsidian', 'Obsidian.exe'),
+  '/Applications/Obsidian.app/Contents/MacOS/Obsidian',
+  path.join(os.homedir(), 'Applications/Obsidian.app/Contents/MacOS/Obsidian'),
+  '/opt/Obsidian/obsidian',
+  '/usr/bin/obsidian',
+].find((f) => existsSync(f));
 const ID = 'claude-code-comments';
 const ALT = 1, CTRL = 2, META = 4, SHIFT = 8;
+const MAC = process.platform === 'darwin';
+/** Obsidian's Mod key. */
+const MOD = MAC ? META : CTRL;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const FIXTURES = {
@@ -71,7 +80,11 @@ async function connect(port, match = (t) => t.type === 'page' && t.url.startsWit
     const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     return list.find(match);
   }, 30000, what);
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  return openSocket(page.webSocketDebuggerUrl);
+}
+
+async function openSocket(url) {
+  const ws = new WebSocket(url);
   await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
   let seq = 0;
   const pending = new Map(), handlers = [];
@@ -91,13 +104,21 @@ async function connect(port, match = (t) => t.type === 'page' && t.url.startsWit
   return { send, on: (h) => handlers.push(h), close: () => ws.close() };
 }
 
-function killInstance(ud) {
-  const needle = ud.replace(/'/g, "''");
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='Obsidian.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
-  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore' });
+/** Quits the Obsidian this test started, and no other. */
+async function quit(child, browserUrl) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((res) => child.once('exit', res));
+  if (browserUrl) await openSocket(browserUrl).then((b) => Promise.race([b.send('Browser.close'), sleep(2000)])).catch(() => {});
+  if (await Promise.race([exited.then(() => true), sleep(5000)])) return;
+  child.kill('SIGKILL');
+  await exited;
 }
 
 async function main() {
+  if (!OBSIDIAN) {
+    console.log('FAIL setup Obsidian not found: set OBSIDIAN to its executable');
+    process.exit(1);
+  }
   const built = spawnSync('npm run build', { cwd: root, stdio: 'inherit', shell: true });
   if (built.status !== 0) {
     console.log('FAIL setup npm run build failed');
@@ -105,13 +126,15 @@ async function main() {
     process.exit(1);
   }
   mkdirSync(outDir, { recursive: true });
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'ccc-e2e-'));
+  const tmp = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'ccc-e2e-')));
   const vault = path.join(tmp, 'vault'), ud = path.join(tmp, 'ud');
   const results = [];
   const errors = [];
-  let cdp, child;
+  let cdp, child, browserUrl;
   try {
     mkdirSync(path.join(vault, '.obsidian'), { recursive: true });
+    // macOS shows native menus by default, which are not in the page.
+    writeFileSync(path.join(vault, '.obsidian/app.json'), JSON.stringify({ nativeMenus: false }));
     for (const [name, text] of Object.entries(FIXTURES)) writeFileSync(path.join(vault, name), text);
     mkdirSync(ud, { recursive: true });
     writeFileSync(path.join(ud, 'obsidian.json'), JSON.stringify({ vaults: { c0ffee00c0ffee00: { path: vault, ts: Date.now(), open: true } } }));
@@ -120,6 +143,7 @@ async function main() {
     child.on('error', (e) => errors.push(`spawn: ${e.message}`));
     const version = await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/json/version`)).json(), 30000, '/json/version');
     if (!/obsidian\//i.test(version['User-Agent'] ?? '')) throw new Error(`port ${port} is not Obsidian: ${version['User-Agent']}`);
+    browserUrl = version.webSocketDebuggerUrl;
     console.log(`# ${version['User-Agent'].match(/obsidian\/\S+/i)[0]} on port ${port}, vault ${vault}`);
     cdp = await connect(port);
     cdp.on((m) => {
@@ -157,9 +181,10 @@ async function main() {
     const KEYS = { Enter: ['Enter', 13], Escape: ['Escape', 27], M: ['KeyM', 77], z: ['KeyZ', 90], a: ['KeyA', 65] };
     const key = async (k, modifiers = 0) => {
       const [code, vk] = KEYS[k];
+      // On macOS the app menu, which these events skip, turns Cmd+A into selectAll, so the event names the command.
       // Enter and Shift+Enter type a character, so they need text; with Ctrl, Cmd or Alt it is a raw key, as in Chromium.
       const text = k === 'Enter' && !(modifiers & (CTRL | META | ALT)) ? '\r' : undefined;
-      await cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', modifiers, key: k, code, windowsVirtualKeyCode: vk, text });
+      await cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', modifiers, key: k, code, windowsVirtualKeyCode: vk, text, commands: k === 'a' ? ['selectAll'] : [] });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: k, code, windowsVirtualKeyCode: vk });
       await sleep(150);
     };
@@ -273,10 +298,10 @@ async function main() {
     });
     const addComment = async (needle, body) => {
       await select(needle);
-      await key('M', CTRL | SHIFT);
+      await key('M', MOD | SHIFT);
       await waitModal();
       await type(body);
-      await key('Enter', CTRL);
+      await key('Enter', MOD);
       await waitClosed();
       await save();
     };
@@ -335,7 +360,7 @@ async function main() {
         ok(show(bound) === show([`${ID}:add-comment`]), `bound to Mod+Shift+M: ${show(bound)}`);
         await openNote('Basics.md');
         await select('Another line');
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         const m = await waitModal();
         ok(m.title === 'Claude Code comment' && m.quote === 'Another line', `modal ${show(m)}`);
         return shot('E2');
@@ -344,7 +369,7 @@ async function main() {
         const orig = FIXTURES['E3.md'];
         await openNote('E3.md');
         await select('slowly to the door');
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
         await mouse(await center('.ccc-modal .ccc-kind[data-kind="research"]'));
         await type('a|b');
@@ -365,10 +390,10 @@ async function main() {
         ok(data.lastKind === 'research', `data.json ${show(data)}`);
         return shot('E3');
       }],
-      ['E4', 'one Ctrl+Z restores the original bytes', async () => {
+      ['E4', 'one undo restores the original bytes', async () => {
         ok(disk('E3.md') !== FIXTURES['E3.md'], 'nothing to undo: E3 left the note unchanged');
         await run(() => (app.workspace.activeEditor.editor.focus(), true));
-        await key('z', CTRL);
+        await key('z', MOD);
         await save();
         ok(disk('E3.md') === FIXTURES['E3.md'], `disk ${show(disk('E3.md'))}`);
         return shot('E4');
@@ -453,7 +478,7 @@ async function main() {
         ok(m.notes.length === 2 && m.notes[1].startsWith('Claude') && m.notes[1].includes('Phase 2 has a gate.'), `notes ${show(m.notes)}`);
         await shot('E7-follow-up');
         await type('which phase?');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         const withFollowUp = disk('E7.md');
@@ -463,20 +488,20 @@ async function main() {
         const id = parse(disk('E7.md')).threads.find((t) => t.id !== 'r1r1')?.id;
         ok(id, `no new thread in ${show(disk('E7.md'))}`);
         await select('three phases', 3);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         const e = await waitModal();
         ok(e.title === 'Edit Claude Code comment' && e.value === 'why not two?', `edit modal ${show(e)}`);
-        await key('a', CTRL);
+        await key('a', MOD);
         await type('why not four?');
         await shot('E7-edit');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         const edited = disk('E7.md');
         ok(new RegExp(`\\{>>cc-${id} [a-z]+: why not four\\?<<\\}`).test(edited) && !edited.includes('why not two?'), `edited ${show(edited)}`);
 
         await select('three phases', 3);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
         await mouse(await center('.ccc-modal .ccc-remove'));
         await waitClosed();
@@ -500,10 +525,10 @@ async function main() {
         await save();
         const after = disk('E7.md');
         ok(!after.includes('cc-r1r1') && after.includes('The gate') && !/\{==|==\}/.test(after.replace(/\{>>cc-[^\n]*?<<\}/g, '')), `after Remove ${show(after)}`);
-        await key('z', CTRL);
+        await key('z', MOD);
         await sleep(150);
         await save();
-        ok(disk('E7.md') === before, `one Ctrl+Z must restore the thread: ${show(disk('E7.md'))}`);
+        ok(disk('E7.md') === before, `one undo must restore the thread: ${show(disk('E7.md'))}`);
         return shot('E13');
       }],
       ['E8', 'Copy puts /doc-iterate "<abs path>" on the clipboard and saves the buffer (command and status bar)', async () => {
@@ -556,7 +581,7 @@ async function main() {
       ['X1', 'a point anchor that would land in a masked region (unclosed fence) is refused with a Notice', async () => {
         await openNote('X1.md');
         await select('open = 1;\nstill');
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitFor(() => run(() => [...document.querySelectorAll('.notice')].some((n) => n.textContent.startsWith("Can't add a Claude Code comment here"))), 3000, 'the refusal notice');
         const file = await shot('X1');
         ok(!(await modal()), 'the modal opened anyway');
@@ -566,18 +591,18 @@ async function main() {
       ['X2', 'doc changed while the modal is open: the note re-locates, or aborts with a Notice and the body on the clipboard', async () => {
         await openNote('X2.md');
         await select('beta');
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
         await type('moved');
         await run(() => (app.workspace.activeEditor.editor.replaceRange('Inserted line.\n\n', { line: 0, ch: 0 }), true));
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         const id = /\{>>cc-([a-z0-9]{4}) /.exec(disk('X2.md'))?.[1];
         const moved = `Inserted line.\n\nAlpha ==beta=={>>cc-${id} research: moved<<} gamma.\n\nDelta epsilon.\n`;
         ok(disk('X2.md') === moved, `re-located ${show(disk('X2.md'))}`);
         await select('epsilon');
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
         await type('lost');
         await run(() => {
@@ -587,7 +612,7 @@ async function main() {
           require('electron').clipboard.writeText('');
           return true;
         });
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await waitFor(() => run(() => [...document.querySelectorAll('.notice')].some((n) => n.textContent.startsWith('Claude Code comment not saved'))), 3000, 'the abort notice');
         const file = await shot('X2');
@@ -602,13 +627,13 @@ async function main() {
         const id = /\{>>cc-([a-z0-9]{4}) /.exec(disk('X3.md'))?.[1];
         ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; first body<<}\n\nBody.\n`, `added ${show(disk('X3.md'))}`);
         await select(`{>>cc-${id}`, 3);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         const m = await waitModal();
         ok(m.quote === 'Title' && m.value === 'first body', `edit modal ${show(m)}`);
-        await key('a', CTRL);
+        await key('a', MOD);
         await type('second body');
         const file = await shot('X3');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         ok(disk('X3.md') === `# Title words\n\n{>>cc-${id} research: &#91;on "Title"&#93; second body<<}\n\nBody.\n`, `edited ${show(disk('X3.md'))}`);
@@ -650,10 +675,10 @@ async function main() {
           ed.setSelection(ed.offsetToPos(i), ed.offsetToPos(i + 4));
           return true;
         });
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
         await type('cell q');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await sleep(400);
         await save();
@@ -704,14 +729,14 @@ async function main() {
         await openNote('RW.md');
         for (const needle of ['this word ', ', then more']) {
           await select(needle);
-          await key('M', CTRL | SHIFT);
+          await key('M', MOD | SHIFT);
           const m = await waitModal();
           ok(m.title === 'Claude Code comment' && m.quote === needle.trim() && m.value === '', `${show(needle)}: modal ${show(m)}`);
           await key('Escape');
           await waitClosed();
         }
         await select('<<}', 3);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         const e = await waitModal();
         ok(e.title === 'Edit Claude Code comment' && e.value === 'one', `cursor touching the anchor: modal ${show(e)}`);
         const file = await shot('RW');
@@ -727,20 +752,20 @@ async function main() {
         const body = () => parse(disk('RX.md')).threads[0]?.anchor.notes[0].body;
         ok(body() === '[on "Say \\"hi\\"] now"] why?', `body ${show(body())}: ${show(disk('RX.md'))}`);
         await select('{>>cc-', 3);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         const m = await waitModal();
         ok(m.quote === 'Say "hi"] now' && m.value === 'why?', `edit modal ${show(m)}`);
-        await key('a', CTRL);
+        await key('a', MOD);
         await type('why not?');
         const file = await shot('RX');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         ok(body() === '[on "Say \\"hi\\"] now"] why not?', `edited body ${show(body())}`);
         ok(strip(disk('RX.md')).text === FIXTURES['RX.md'], `strip(disk) differs from the original: ${show(disk('RX.md'))}`);
         return file;
       }],
-      ['E11', 'Save comment with: per setting, trusted Enter, Shift+Enter and Ctrl+Enter save or type a newline as set, IME Enter never saves, the hint follows', async () => {
+      ['E11', 'Save comment with: per setting, trusted Enter, Shift+Enter and Mod+Enter save or type a newline as set, IME Enter never saves, the hint follows', async () => {
         const dataFile = path.join(vault, '.obsidian/plugins', ID, 'data.json');
         const dataJson = () => (existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, 'utf8')) : {});
         const setSaveKey = async (value, file) => {
@@ -760,22 +785,22 @@ async function main() {
         const open = async (word) => {
           await openNote('E11.md');
           await select(word);
-          await key('M', CTRL | SHIFT);
+          await key('M', MOD | SHIFT);
           await waitModal();
           await waitFor(async () => (await modal()).focused, 2000, 'the textarea focus');
         };
         const hint = () => run(() => document.querySelector('.ccc-modal .ccc-hint')?.textContent ?? null);
         // IME: Chromium marks a keydown made while a composition is open with isComposing, keyCode 229. CDP cannot type
         // one, so these are dispatched on the textarea; the plugin's listeners and Obsidian's keymap both see them.
-        const imeEnter = async (ctrl, what) => {
-          const r = await run((ctrl) => {
+        const imeEnter = async (mod, what) => {
+          const r = await run((mod, mac) => {
             for (const init of [{ isComposing: true, keyCode: 229 }, { isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) {
               const ta = document.querySelector('.ccc-modal .ccc-textarea');
-              if (!ta) return `saved by the IME ${ctrl ? 'Ctrl+' : ''}Enter before ${JSON.stringify(init)}`;
-              ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: ctrl, bubbles: true, cancelable: true, ...init }));
+              if (!ta) return `saved by the IME ${mod ? 'Mod+' : ''}Enter before ${JSON.stringify(init)}`;
+              ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: mod && !mac, metaKey: mod && mac, bubbles: true, cancelable: true, ...init }));
             }
-            return document.querySelector('.ccc-modal') ? 'open' : `saved by the IME ${ctrl ? 'Ctrl+' : ''}Enter`;
-          }, ctrl);
+            return document.querySelector('.ccc-modal') ? 'open' : `saved by the IME ${mod ? 'Mod+' : ''}Enter`;
+          }, mod, MAC);
           ok(r === 'open', `${what}: ${r}`);
         };
         const stillOpen = async (want, what) => {
@@ -800,26 +825,26 @@ async function main() {
         await type('b');
         await imeEnter(true, 'enter');
         await imeEnter(false, 'enter');
-        await stillOpen('a\nb', 'enter: IME Ctrl+Enter and IME Enter');
+        await stillOpen('a\nb', 'enter: IME Mod+Enter and IME Enter');
         ok(disk('E11.md') === before, `an IME Enter changed the note: ${show(disk('E11.md'))}`);
         await key('Enter');
         await saved('One', 'a\nb', 'enter: Enter');
         await open('two');
         await type('c');
-        await key('Enter', CTRL);
-        await saved('two', 'c', 'enter: Ctrl+Enter');
+        await key('Enter', MOD);
+        await saved('two', 'c', 'enter: Mod+Enter');
 
         await setSaveKey('mod-enter');
         await open('three');
-        ok(await hint() === 'Ctrl+Enter to save · Esc to cancel', `hint ${show(await hint())}`);
+        ok(await hint() === `${MAC ? '⌘' : 'Ctrl'}+Enter to save · Esc to cancel`, `hint ${show(await hint())}`);
         await type('a');
         await key('Enter');
         await key('Enter', SHIFT);
         await type('b');
         await imeEnter(true, 'mod-enter');
-        await stillOpen('a\n\nb', 'mod-enter: Enter, Shift+Enter and IME Ctrl+Enter');
-        await key('Enter', CTRL);
-        await saved('three', 'a\n\nb', 'mod-enter: Ctrl+Enter');
+        await stillOpen('a\n\nb', 'mod-enter: Enter, Shift+Enter and IME Mod+Enter');
+        await key('Enter', MOD);
+        await saved('three', 'a\n\nb', 'mod-enter: Mod+Enter');
 
         await setSaveKey('none', 'E11-settings-none');
         await open('four');
@@ -827,9 +852,9 @@ async function main() {
         await type('a');
         await key('Enter');
         await key('Enter', SHIFT);
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await type('b');
-        await stillOpen('a\n\n\nb', 'none: Enter, Shift+Enter and Ctrl+Enter');
+        await stillOpen('a\n\n\nb', 'none: Enter, Shift+Enter and Mod+Enter');
         const file = await shot('E11-none-modal');
         await mouse(await center('.ccc-modal .ccc-save'));
         await saved('four', 'a\n\n\nb', 'none: the Add comment button');
@@ -861,11 +886,11 @@ async function main() {
         await addComment('epsilon', 'in plain');
         ok(/\nDelta ==epsilon==\{>>cc-[a-z0-9]{4} [a-z]+: in plain<<\}\.\n$/.test(disk('E12.md')), `toggle off: ${show(disk('E12.md'))}`);
         await select('beta', 2);
-        await key('M', CTRL | SHIFT);
+        await key('M', MOD | SHIFT);
         await waitModal();
-        await key('a', CTRL);
+        await key('a', MOD);
         await type('edited in plain mode');
-        await key('Enter', CTRL);
+        await key('Enter', MOD);
         await waitClosed();
         await save();
         ok(new RegExp(`^Alpha \\{==beta==\\}\\{>>cc-${id} [a-z]+: edited in plain mode<<\\} gamma\\.\\n`).test(disk('E12.md')), `edit changed the form: ${show(disk('E12.md'))}`);
@@ -907,9 +932,7 @@ async function main() {
     console.log(`FAIL setup ${e.stack}`);
   } finally {
     cdp?.close();
-    killInstance(ud);
-    child?.kill();
-    await sleep(1000);
+    await quit(child, browserUrl);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
   }
   const passed = results.filter(Boolean).length;
