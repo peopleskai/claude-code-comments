@@ -71,7 +71,7 @@ const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x 
  * a broken note with the same id. Neither copy can be resolved on its own, so each such thread goes to malformed instead.
  * @param {string} doc @returns {Parsed}
  */
-export function parseNote(doc) {
+export function parseUniqueThreads(doc) {
   const parsed = parse(doc);
   const text = mask(doc).text;
   const at = lineCol(doc);
@@ -96,7 +96,7 @@ export function conflictLine(doc) {
 /**
  * Splits the checkpoint text into literals, slots and comment blocks.
  * @param {string} before checkpoint text, LF
- * @param {Parsed} parsed parseNote(before)
+ * @param {Parsed} parsed parseUniqueThreads(before)
  */
 export function buildPattern(before, parsed) {
   const { ranges } = mask(before);
@@ -111,7 +111,7 @@ export function buildPattern(before, parsed) {
   };
   const stripped = strip(before);
   const reader = { text: stripped.text, at: new Int32Array(before.length + 1).fill(-1) };
-  stripped.map.forEach((raw, k) => { reader.at[raw] = k; });
+  stripped.rawOffsets.forEach((raw, k) => { reader.at[raw] = k; });
 
   /** @type {ThreadSlot[]} */
   const threadSlots = [];
@@ -561,25 +561,25 @@ const tokensOf = (t) => [...t.matchAll(TOKEN())].map((m) => ({ w: m[0], from: /*
 /** @param {string} doc @returns {Tok[]} */
 function readerTokens(doc) {
   const s = strip(doc);
-  return tokensOf(s.text).map((t) => ({ w: t.w, from: s.map[t.from], to: s.map[t.to - 1] + 1 }));
+  return tokensOf(s.text).map((t) => ({ w: t.w, from: s.rawOffsets[t.from], to: s.rawOffsets[t.to - 1] + 1 }));
 }
 
 /**
  * The user's edits since the last pass: a token diff of the stripped baseline and checkpoint, mapped to
  * raw checkpoint offsets. A token is a word or one character of punctuation or markup, so "**" or "[[" counts. A pure
  * insertion or deletion that could shift over equal tokens keeps only the tokens every such shift changes.
- * @param {string} base baseline text, LF @param {string} cp checkpoint text, LF @returns {UserEdit[]}
+ * @param {string} base baseline text, LF @param {string} checkpointText checkpoint text, LF @returns {UserEdit[]}
  */
-export function userEdits(base, cp) {
-  const s = strip(cp), old = strip(base).text;
+export function userEdits(base, checkpointText) {
+  const s = strip(checkpointText), old = strip(base).text;
   const A = tokensOf(old), B = tokensOf(s.text);
   const a = A.map((x) => x.w), b = B.map((x) => x.w);
   const pairs = myersLcsPairs(a, b);
   const toB = new Int32Array(A.length + 1).fill(-1), keptA = new Uint8Array(A.length), keptB = new Uint8Array(B.length);
   for (const [i, j] of pairs) { toB[i] = j; keptA[i] = keptB[j] = 1; }
   toB[A.length] = B.length;
-  const rawFrom = (/** @type {number} */ j) => (j < B.length ? s.map[B[j].from] : cp.length);
-  const rawTo = (/** @type {number} */ j) => (j >= 0 ? s.map[B[j].to - 1] + 1 : 0);
+  const rawFrom = (/** @type {number} */ j) => (j < B.length ? s.rawOffsets[B[j].from] : checkpointText.length);
+  const rawTo = (/** @type {number} */ j) => (j >= 0 ? s.rawOffsets[B[j].to - 1] + 1 : 0);
   const near = (/** @type {number} */ i, /** @type {number} */ dir) => { while (i >= 0 && i < A.length && !keptA[i]) i += dir; return i < 0 ? -1 : toB[i]; };
   /** @type {UserEdit[]} */
   const out = [];
@@ -590,7 +590,7 @@ export function userEdits(base, cp) {
       const [L, R] = da < db ? [0, 0] : slide(b, keptB, ia, ib);
       if (ia + R < ib - L) {
         const from = rawFrom(ia + R), to = rawTo(ib - L - 1);
-        out.push({ kind: 'insert', from, to, text: cp.slice(from, to) });
+        out.push({ kind: 'insert', from, to, text: checkpointText.slice(from, to) });
       }
     }
     if (da < db) {
@@ -729,7 +729,7 @@ function addedBlocks(before, after, blocks, { outcomes, spans }) {
  * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[]}}
  */
 export function guard(before, after, edits = []) {
-  const parsed = parseNote(before), parsedAfter = parseNote(after);
+  const parsed = parseUniqueThreads(before), parsedAfter = parseUniqueThreads(after);
   const userBefore = userText(before, parsed), userAfter = userText(after, parsedAfter);
   /** @type {Problem[]} */
   const problems = [];

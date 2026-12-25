@@ -20,7 +20,7 @@
 export const FORMS = { plain: ['==', '=='], critic: ['{==', '==}'] };
 export const NOTE = () => /\{>>cc-([a-z0-9]{4}) (question|comment|research|reply): ((?:(?!<<\})[^\n])*)<<\}/g;
 /** Groups: 1 CriticMarkup text, 2 plain text, 3 the notes. */
-export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n])+)==)?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
+export const ANCHOR = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n])+)==)?((?:\{>>cc-[a-z0-9]{4} [a-z]+: (?:(?!<<\})[^\n])*<<\})+)/g;
 // Line regexes run on lines split at "\n", so a CRLF line still ends in "\r": every "$" here allows one.
 export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|\r?$)/;
 export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
@@ -181,7 +181,7 @@ export function parse(doc) {
   /** @type {Thread[]} */
   const threads = [];
   const seen = new Set();
-  for (const r of m.matchAll(RUN())) {
+  for (const r of m.matchAll(ANCHOR())) {
     const from = r.index, to = from + r[0].length, notesFrom = to - r[3].length;
     /** @type {Note[]} */
     const notes = [];
@@ -222,14 +222,14 @@ function removal(doc, a) {
   return { from: a.from, to: a.to };
 }
 
-/** @param {string} doc @returns {{text: string, map: number[]}} map[i] is the raw offset of text[i]; map[text.length] = doc.length */
+/** @param {string} doc @returns {{text: string, rawOffsets: number[]}} rawOffsets[i] is the raw offset of text[i]; rawOffsets[text.length] = doc.length */
 export function strip(doc) {
   let text = '', p = 0;
   /** @type {number[]} */
-  const map = [];
+  const rawOffsets = [];
   const copy = (/** @type {number} */ a, /** @type {number} */ b) => {
     text += doc.slice(a, b);
-    for (let i = a; i < b; i++) map.push(i);
+    for (let i = a; i < b; i++) rawOffsets.push(i);
   };
   for (const t of parse(doc).threads) {
     const s = removal(doc, t.anchor);
@@ -238,8 +238,8 @@ export function strip(doc) {
     p = Math.max(p, s.to);
   }
   copy(p, doc.length);
-  map.push(doc.length);
-  return { text, map };
+  rawOffsets.push(doc.length);
+  return { text, rawOffsets };
 }
 
 /** @param {string} id @param {Kind} kind @param {string} body decoded */

@@ -381,9 +381,9 @@ for (const mode of [...FORMS, 'mixed']) test(`U6 property: 300 random notes x ra
 
       const s = strip(out);
       assert.equal(s.text, doc, ctx);
-      assert.equal(s.map.length, s.text.length + 1, ctx);
-      assert.equal(s.map[s.text.length], out.length, ctx);
-      for (let i = 0; i < s.text.length; i++) assert.ok(out[s.map[i]] === s.text[i] && (i === 0 || s.map[i] > s.map[i - 1]), ctx);
+      assert.equal(s.rawOffsets.length, s.text.length + 1, ctx);
+      assert.equal(s.rawOffsets[s.text.length], out.length, ctx);
+      for (let i = 0; i < s.text.length; i++) assert.ok(out[s.rawOffsets[i]] === s.text[i] && (i === 0 || s.rawOffsets[i] > s.rawOffsets[i - 1]), ctx);
       assert.deepEqual(tables(out), tables(doc), ctx);
 
       assert.equal(apply(out, threadRemoveChanges(out, t)), cur, ctx);

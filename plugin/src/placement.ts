@@ -1,4 +1,4 @@
-import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, lineEndAt, lineStartAt, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
+import { ANCHOR, FORMS, HEADING, ITEM, blockEnd, blockStart, col, encode, lineEndAt, lineStartAt, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form, Placement, Thread } from '../../skill/doc-iterate/ccformat.mjs';
 
 /** One container prefix: a quote marker, a callout header, a list marker, a task box or a footnote label. */
@@ -82,14 +82,14 @@ function inlineOk(doc: string, masked: Masked, a: number, b: number, form: Form)
   if (doc.slice(start, end).split('\n').some((l) => DELIM_ROW.test(stripContainers(l).rest))) return false;
   if (text.includes('|') || CRITIC.test(text)) return false;
   for (const m of masked.text.slice(start, end).matchAll(USER_CRITIC())) if (start + m.index < b && a < start + m.index + m[0].length) return false;
-  if (!pairs(doc, masked, start, a, b, form)) return false;
+  if (!highlightsStayPaired(doc, masked, start, a, b, form)) return false;
   for (const s of line.matchAll(INLINE)) {
     const x = ls + s.index, y = x + s[0].length;
     if ((x < a && a < y) || (x < b && b < y)) return false;
   }
   const [open, close] = FORMS[form];
   const probe = `${open}${text}${close}${serializeNote('0000', 'comment', 'x')}`;
-  const m = RUN().exec(probe);
+  const m = ANCHOR().exec(probe);
   return !!m && m.index === 0 && m[0].length === probe.length && (m[1] ?? m[2]) === text;
 }
 
@@ -99,7 +99,7 @@ function inlineOk(doc: string, masked: Masked, a: number, b: number, form: Form)
  * when the text has no "==" and no unbalanced marker that reorders the pairing, neither == is escaped or touches an "=",
  * and an even number of == comes before the anchor in its paragraph.
  */
-function pairs(doc: string, masked: Masked, start: number, a: number, b: number, form: Form): boolean {
+function highlightsStayPaired(doc: string, masked: Masked, start: number, a: number, b: number, form: Form): boolean {
   if (/^=|=$|==/.test(doc.slice(a, b)) || escaped(doc, b) || unbalanced(doc, a, b)) return false;
   if (form === 'plain' && (doc[a - 1] === '=' || doc[b] === '=' || escaped(doc, a))) return false;
   // A line right after a quote may be a lazy continuation of the quote's paragraph, so count from both starts.
