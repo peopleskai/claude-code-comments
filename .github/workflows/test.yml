@@ -1,15 +1,18 @@
 # Runs on every pull request and every push to main. The release workflow runs it too, before it publishes.
 # The Obsidian test (npm run test:e2e) needs the desktop app, so it runs by hand.
+# Jobs are skipped while the repo is private, where GitHub counts and may bill the minutes. Public repos run free.
 name: Test
 on:
   pull_request:
   push:
     branches: [main]
   workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
+    if: ${{ !github.event.repository.private }}
     strategy:
       fail-fast: false
       matrix:

@@ -10,6 +10,7 @@ jobs:
     uses: ./.github/workflows/test.yml
   release:
     needs: test
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
