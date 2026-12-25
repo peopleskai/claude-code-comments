@@ -4,7 +4,7 @@
   "description": "Review Obsidian notes with Claude Code: leave questions, comments and research requests, then let /doc-iterate address them.",
   "plugins": [
     {
-      "name": "obsidian-comments",
+      "name": "doc-iterate",
       "source": "./skill",
       "description": "/doc-iterate: work through the Claude Code comments left in an Obsidian note without overwriting your own edits"
     }
