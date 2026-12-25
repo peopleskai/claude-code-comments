@@ -12,7 +12,6 @@ class Refusal extends Error {}
 
 const LOCKED = /Unable to create '[^']*\.lock'|\.lock': File exists/;
 const ZERO = '0'.repeat(40);
-/** Obsidian's trash folder: notes there are deleted. */
 const TRASH = /^\.trash\//;
 /** The least similarity at which a record on another path counts as the same note. */
 const MIN_SAME_NOTE_SIMILARITY = 0.5;
@@ -40,7 +39,7 @@ function gitAt(cwd) {
 
 /** @typedef {{note: string, vault: string, P: string, git: ReturnType<typeof gitAt>, gitDir: string, dir: string, key: string}} Ctx */
 
-/** The root of the git repository holding dir, or null. @param {string} dir */
+/** @param {string} dir */
 function repoRoot(dir) {
   const top = gitAt(dir)(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
   return top.status === 0 ? fs.realpathSync.native(top.stdout.trim()) : null;

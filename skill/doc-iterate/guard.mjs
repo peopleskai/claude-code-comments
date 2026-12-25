@@ -45,7 +45,6 @@ const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
 const TOKEN = () => /[\p{L}\p{M}\p{N}_]+|[^\s\p{L}\p{M}\p{N}_]/gu;
 /** A deleted run shorter than this many characters is matched only next to one of its old neighbours. */
 const MIN_RUN_WITHOUT_NEIGHBOUR = 4;
-/** How many characters of text a problem report quotes. */
 const EXCERPT = 60;
 const MAX_EDITS = 2000;
 
@@ -301,7 +300,7 @@ function matchAfter(before, parts, blocks, after) {
     return qs;
   };
 
-  /** @param {number} j part index @param {number} p @returns {boolean} */
+  /** @param {number} j @param {number} p @returns {boolean} */
   const go = (j, p) => {
     if (j === parts.length) {
       if (p !== N) misses.push({ j, q: p });
@@ -692,7 +691,6 @@ function addedBlocks(before, after, blocks, { outcomes, spans }) {
 }
 
 /**
- * The whole finish check.
  * @param {string} before checkpoint text, LF @param {string} after edited text, LF
  * @param {UserEdit[]} [edits] userEdits(baseline, before), or none on a first pass
  * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[]}}

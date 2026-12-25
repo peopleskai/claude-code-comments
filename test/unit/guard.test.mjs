@@ -1,4 +1,3 @@
-// U8: the finish guard on hand-built before/after pairs, plus its speed on a large note, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guard, userEdits } from '../../skill/doc-iterate/guard.mjs';

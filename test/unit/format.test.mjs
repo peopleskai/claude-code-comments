@@ -1,4 +1,3 @@
-// U1-U4: encoding, parsing, malformed input and masking in ccformat, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { blockEnd, blockStart, decode, encode, mask, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';

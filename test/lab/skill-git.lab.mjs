@@ -119,7 +119,6 @@ function summaryFile(r, text = 'Answered a1b2: two phases would skip the gate.')
   return f;
 }
 
-/** start, resolve everything, finish. */
 function fullPass(r, rel, content) {
   if (content !== undefined) write(r, rel, content);
   const s = di(r, ['start', abs(r, rel)]);

@@ -20,7 +20,6 @@ try {
 if (!values.vault && !values['skill-only']) die(USAGE);
 if (values['plugin-only'] && values['skill-only']) die(`--plugin-only and --skill-only exclude each other\n${USAGE}`);
 
-/** Copies files, given relative to the repo root, into dir. */
 const install = (files, dir) => {
   mkdirSync(dir, { recursive: true });
   for (const f of files) {
