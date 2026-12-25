@@ -6,27 +6,24 @@ This Claude Code plugin holds one skill, `doc-iterate`. It works through the com
 - **Comment.** Claude updates the note.
 - **Research.** Claude adds a sourced callout.
 
-Claude never overwrites edits you made since its last pass. A git checkpoint and a check run before every commit enforce that.
+Before it commits, a check compares the note with a git checkpoint. If your own edits since the last pass were lost, nothing is committed.
 
 Comments are added with the Claude Code Comments Obsidian plugin, from the same repository: https://github.com/peopleskai/claude-code-comments
 
 ## Install
 
-In Claude Code:
+In a terminal, with Claude Code 2.1.292 or later:
 
+```sh
+claude plugin install obsidian-comments --marketplace peopleskai/claude-code-comments
 ```
-/plugin marketplace add peopleskai/claude-code-comments
-/plugin install obsidian-comments@claude-code-comments
-```
-
-From a terminal, `claude plugin marketplace add …` and `claude plugin install …` do the same.
 
 ## Use
 
 From your vault folder, run:
 
 ```
-/obsidian-comments:doc-iterate <note>
+/doc-iterate <note>
 ```
 
 `<note>` is a path or a note name. Leave it out to list the notes that have open comments.
