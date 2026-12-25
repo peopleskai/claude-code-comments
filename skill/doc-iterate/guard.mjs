@@ -226,11 +226,56 @@ function indentOf(doc, a, ranges) {
   return item ? ' '.repeat(col(item[0])) : /^[ \t]*/.exec(first)?.[0] ?? '';
 }
 
+/** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move how a part can match: it ends at q */
+/** @typedef {Move & {from: number}} Step the move chosen for a part, which starts at from */
+
 /**
+ * Finds a way to read after as the parts in order, each comment block holding any text once one of its comments is resolved.
  * @param {string} before @param {Part[]} parts @param {Block[]} blocks @param {string} after
  * @returns {MatchResult}
  */
 function matchAfter(before, parts, blocks, after) {
+  /** @type {Miss[]} */
+  const misses = [];
+  const steps = findSteps(parts.length, after.length, moveFinder(parts, blocks, after, misses), misses);
+  return steps ? describeMatch(parts, blocks, steps, after.length) : { ok: false, mismatch: diagnose(before, parts, after, misses) };
+}
+
+/**
+ * Depth-first search for one step per part that together end at end. A state that failed once is not tried again.
+ * @param {number} count @param {number} end @param {(j: number, p: number) => Move[]} movesFrom @param {Miss[]} misses
+ * @returns {Step[] | null}
+ */
+function findSteps(count, end, movesFrom, misses) {
+  /** @type {Step[]} */
+  const steps = [];
+  const failed = new Set();
+  /** @param {number} j @param {number} p @returns {boolean} */
+  const go = (j, p) => {
+    if (j === count) {
+      if (p !== end) misses.push({ j, q: p });
+      return p === end;
+    }
+    const key = j * (end + 1) + p;
+    if (failed.has(key)) return false;
+    for (const m of movesFrom(j, p)) {
+      if (go(j + 1, m.q)) {
+        steps[j] = { ...m, from: p };
+        return true;
+      }
+    }
+    failed.add(key);
+    return false;
+  };
+  return go(0, 0) ? steps : null;
+}
+
+/**
+ * The moves of part j from offset p of after. A part with none is recorded in misses.
+ * @param {Part[]} parts @param {Block[]} blocks @param {string} after @param {Miss[]} misses
+ * @returns {(j: number, p: number) => Move[]}
+ */
+function moveFinder(parts, blocks, after, misses) {
   const N = after.length;
   const resolvedIds = new Set(parts.flatMap((e) => (e.kind === 'thread' && !after.includes(`{>>cc-${e.t.id} `) ? [e.t.id] : [])));
   const free = blocks.map((b) => b.ids.some((id) => resolvedIds.has(id)));
@@ -238,8 +283,6 @@ function matchAfter(before, parts, blocks, after) {
   const firstHitOnly = parts.map((e, k) => e.kind === 'thread' && resolvedIds.has(e.t.id) && !!e.fixed && e.block >= 0 && freeText(parts[k + 1]) && parts[k + 1].block === e.block && !HAS_DELIM.test(e.fixed) && !ENDS_IN_DELIM_START.test(e.fixed));
   const delims = [...after.matchAll(DELIM_AT())].map((m) => /** @type {number} */ (m.index));
   const nextDelim = (/** @type {number} */ p) => { const k = lowerBound(delims, p); return k < delims.length ? delims[k] : N; };
-  /** @param {ThreadSlot} e @param {number} q */
-  const bounded = (e, q) => !(e.bound[0] && splitsToken(after, q)) && !(e.bound[1] && splitsToken(after, q + /** @type {string} */ (e.fixed).length));
   /** @type {Map<string, number[]>} */
   const occ = new Map();
   const occIn = (/** @type {string} */ s, /** @type {number} */ lo, /** @type {number} */ hi) => {
@@ -248,7 +291,7 @@ function matchAfter(before, parts, blocks, after) {
     return o.slice(lowerBound(o, lo), lowerBound(o, hi + 1));
   };
 
-  /** @returns {number[]} */
+  /** Offsets in [lo, hi] where part j could start. @returns {number[]} */
   const candidateStarts = (/** @type {number} */ j, /** @type {number} */ lo, /** @type {number} */ hi) => {
     if (j === parts.length) return lo <= N && N <= hi ? [N] : [];
     const e = parts[j];
@@ -261,112 +304,102 @@ function matchAfter(before, parts, blocks, after) {
     if (e.kind === 'callouts') return merge(candidateStarts(j + 1, lo, hi), occIn('\n\n', lo, hi));
     if (!resolvedIds.has(e.t.id)) return occIn(e.head, lo, hi);
     if (e.fixed === null) return [lo];
-    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(e, q)) : candidateStarts(j + 1, lo, hi);
+    return e.fixed ? occIn(e.fixed, lo, hi).filter((q) => bounded(after, e, q)) : candidateStarts(j + 1, lo, hi);
   };
 
-  /** @param {number} p */
-  const calloutEnds = (p) => {
-    const out = [p];
-    const step = (/** @type {RegExp} */ re, /** @type {number} */ q) => {
-      re.lastIndex = q;
-      const m = re.exec(after);
-      return m && !HAS_DELIM.test(m[0]) ? re.lastIndex : -1;
-    };
-    for (let q = step(CALLOUT_HEAD, p); q >= 0; q = step(CALLOUT_HEAD, q)) {
-      out.push(q);
-      for (let l = step(CALLOUT_LINE, q); l >= 0; l = step(CALLOUT_LINE, q)) out.push((q = l));
-    }
-    return out;
-  };
-
-  /** @typedef {{q: number, alt?: Outcome, replies?: string[], stray?: number}} Move */
-  /** @type {Miss[]} */
-  const misses = [];
-  const failedStates = new Set();
-  /** @type {Move[]} */
-  const choice = [];
-  /** @type {number[]} */
-  const partStart = [];
-  /** @param {number} j @param {number} p */
+  /** Where free text at part j can end: where the next part can start, up to the next delimiter. @param {number} j @param {number} p */
   const freeEnds = (j, p) => {
     const hi = nextDelim(p);
     /** @type {number[]} */
     let qs = [];
     if (firstHitOnly[j + 1] && parts[j + 1].block === parts[j].block) {
       const e = /** @type {ThreadSlot} */ (parts[j + 1]), fixed = /** @type {string} */ (e.fixed);
-      for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(e, q)) { qs = [q]; break; }
+      for (let q = after.indexOf(fixed, p); q >= 0 && q <= hi; q = after.indexOf(fixed, q + 1)) if (bounded(after, e, q)) { qs = [q]; break; }
     } else qs = candidateStarts(j + 1, p, hi);
     if (!qs.length) misses.push({ j: j + 1, lo: p, hi });
     return qs;
   };
 
-  /** @param {number} j @param {number} p @returns {boolean} */
-  const go = (j, p) => {
-    if (j === parts.length) {
-      if (p !== N) misses.push({ j, q: p });
-      return p === N;
-    }
-    const key = j * (N + 1) + p;
-    if (failedStates.has(key)) return false;
+  /** @param {number} j @param {number} p @returns {Move[]} */
+  const moves = (j, p) => {
     const e = parts[j];
-    /** @type {Move[]} */
-    const moves = [];
-    if (e.kind === 'lit') {
-      if (freeText(e)) for (const q of freeEnds(j, p)) moves.push({ q });
-      else if (after.startsWith(e.text, p)) moves.push({ q: p + e.text.length });
-    } else if (e.kind === 'callouts') {
-      for (const q of calloutEnds(p)) moves.push({ q });
-    } else if (resolvedIds.has(e.t.id)) {
-      if (e.fixed !== null) {
-        if (after.startsWith(e.fixed, p) && bounded(e, p)) moves.push({ q: p + e.fixed.length, alt: 'resolved' });
-        if (e.plain) {
-          for (const [pre, post] of STRAYS) {
-            if (after.startsWith(pre + e.fixed + post, p)) moves.push({ q: p + pre.length + e.fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + e.fixed.length });
-          }
-        }
-      } else for (const q of freeEnds(j, p)) if (!(e.point && /\n[ \t]*$/.test(after.slice(p, q)))) moves.push({ q, alt: 'resolved' });
-    } else {
-      if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
-      if (after.startsWith(e.head, p)) {
-        const re = new RegExp(`\\{>>cc-${e.t.id} reply: ((?:(?!<<\\})[^\\n])*)<<\\}`, 'y');
-        re.lastIndex = p + e.head.length;
-        const replies = [];
-        let q = re.lastIndex;
-        for (let m; (m = re.exec(after)); q = re.lastIndex) replies.push(m[1]);
-        if (replies.length && after.startsWith(e.tail, q)) moves.push({ q: q + e.tail.length, alt: 'replied', replies });
-      }
-    }
-    if (!moves.length && !freeText(e)) misses.push({ j, q: p });
-    for (const c of moves) {
-      if (go(j + 1, c.q)) {
-        choice[j] = c;
-        partStart[j] = p;
-        return true;
-      }
-    }
-    failedStates.add(key);
-    return false;
+    if (freeText(e)) return freeEnds(j, p).map((q) => ({ q }));
+    if (e.kind === 'lit') return after.startsWith(e.text, p) ? [{ q: p + e.text.length }] : [];
+    if (e.kind === 'callouts') return calloutEnds(after, p).map((q) => ({ q }));
+    if (!resolvedIds.has(e.t.id)) return keptMoves(after, e, p);
+    if (e.fixed !== null) return fixedMoves(after, e, e.fixed, p);
+    return freeEnds(j, p).filter((q) => !(e.point && /\n[ \t]*$/.test(after.slice(p, q)))).map((q) => ({ q, alt: 'resolved' }));
   };
 
-  if (go(0, 0)) {
-    /** @type {Record<string, Outcome>} */
-    const outcomes = {};
-    const replies = [];
-    const strays = [];
-    parts.forEach((e, j) => {
-      if (e.kind !== 'thread') return;
-      const c = choice[j];
-      outcomes[e.t.id] = /** @type {Outcome} */ (c.alt);
-      for (const body of c.replies ?? []) replies.push({ id: e.t.id, body });
-      if (c.stray !== undefined) strays.push({ id: e.t.id, at: c.stray });
-    });
-    partStart[parts.length] = N;
-    const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return partStart[j < 0 ? parts.length : j]; };
-    /** @type {[number, number][]} */
-    const spans = blocks.map((b, i) => [at((e) => e.from >= b.from), at((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
-    return { ok: true, outcomes, replies, spans, strays };
+  return (j, p) => {
+    const found = moves(j, p);
+    if (!found.length && !freeText(parts[j])) misses.push({ j, q: p });
+    return found;
+  };
+}
+
+/** Whether e's resolved text at q joins no word or number that it did not join in the checkpoint. @param {string} after @param {ThreadSlot} e @param {number} q */
+const bounded = (after, e, q) => !(e.bound[0] && splitsToken(after, q)) && !(e.bound[1] && splitsToken(after, q + /** @type {string} */ (e.fixed).length));
+
+/** Ends of the zero or more research callouts at p, after each line. @param {string} after @param {number} p */
+function calloutEnds(after, p) {
+  const out = [p];
+  const step = (/** @type {RegExp} */ re, /** @type {number} */ q) => {
+    re.lastIndex = q;
+    const m = re.exec(after);
+    return m && !HAS_DELIM.test(m[0]) ? re.lastIndex : -1;
+  };
+  for (let q = step(CALLOUT_HEAD, p); q >= 0; q = step(CALLOUT_HEAD, q)) {
+    out.push(q);
+    for (let l = step(CALLOUT_LINE, q); l >= 0; l = step(CALLOUT_LINE, q)) out.push((q = l));
   }
-  return { ok: false, mismatch: diagnose(before, parts, after, misses) };
+  return out;
+}
+
+/** Moves of a thread whose markup is still in the note: unchanged, or with replies added. @param {string} after @param {ThreadSlot} e @param {number} p @returns {Move[]} */
+function keptMoves(after, e, p) {
+  /** @type {Move[]} */
+  const moves = [];
+  if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
+  if (!after.startsWith(e.head, p)) return moves;
+  const re = new RegExp(`\\{>>cc-${e.t.id} reply: ((?:(?!<<\\})[^\\n])*)<<\\}`, 'y');
+  re.lastIndex = p + e.head.length;
+  const replies = [];
+  let q = re.lastIndex;
+  for (let m; (m = re.exec(after)); q = re.lastIndex) replies.push(m[1]);
+  if (replies.length && after.startsWith(e.tail, q)) moves.push({ q: q + e.tail.length, alt: 'replied', replies });
+  return moves;
+}
+
+/** Moves of a resolved question or research thread: its exact text, alone or with a "==" left over. @param {string} after @param {ThreadSlot} e @param {string} fixed e.fixed @param {number} p @returns {Move[]} */
+function fixedMoves(after, e, fixed, p) {
+  /** @type {Move[]} */
+  const moves = [];
+  if (after.startsWith(fixed, p) && bounded(after, e, p)) moves.push({ q: p + fixed.length, alt: 'resolved' });
+  if (!e.plain) return moves;
+  for (const [pre, post] of STRAYS) {
+    if (after.startsWith(pre + fixed + post, p)) moves.push({ q: p + pre.length + fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + fixed.length });
+  }
+  return moves;
+}
+
+/** @param {Part[]} parts @param {Block[]} blocks @param {Step[]} steps @param {number} end @returns {MatchResult} */
+function describeMatch(parts, blocks, steps, end) {
+  /** @type {Record<string, Outcome>} */
+  const outcomes = {};
+  const replies = [];
+  const strays = [];
+  parts.forEach((e, j) => {
+    if (e.kind !== 'thread') return;
+    const { alt, replies: bodies = [], stray } = steps[j];
+    outcomes[e.t.id] = /** @type {Outcome} */ (alt);
+    for (const body of bodies) replies.push({ id: e.t.id, body });
+    if (stray !== undefined) strays.push({ id: e.t.id, at: stray });
+  });
+  const startOf = (/** @type {(e: Part) => boolean} */ f) => steps[parts.findIndex(f)]?.from ?? end;
+  /** @type {[number, number][]} */
+  const spans = blocks.map((b, i) => [startOf((e) => e.from >= b.from), startOf((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
+  return { ok: true, outcomes, replies, spans, strays };
 }
 
 /**
