@@ -57,7 +57,7 @@ function trailer(r, x) {
 
 /** @returns {Repo} */
 function mkrepo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dg'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dg')));
   const r = { root, v: path.join(root, 'v'), origin: path.join(root, 'o.git'), refs: '' };
   git(root, ['init', '-q', '--bare', r.origin]);
   git(root, ['init', '-q', r.v]);

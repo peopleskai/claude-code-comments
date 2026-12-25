@@ -47,7 +47,7 @@ function setup() {
     fs.mkdirSync(path.dirname(notePath), { recursive: true });
     git('init', '-q');
     for (const [k, v] of [['core.autocrlf', 'true'], ['user.name', 'Vault User'], ['user.email', 'vault@example.invalid']]) git('config', k, v);
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/install.mjs'), '--vault', vault, '--skill-only'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/install.mjs'), '--skill-only', '--skills', path.join(vault, '.claude', 'skills')], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(r.stderr);
     fs.writeFileSync(path.join(vault, 'Lisbon notes.md'), '# Lisbon notes\n\nPastéis de nata come from the Jerónimos Monastery in Belém, before 1820.\n');
     write(PASS1);
