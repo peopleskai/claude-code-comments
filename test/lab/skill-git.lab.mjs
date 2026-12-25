@@ -521,20 +521,22 @@ const checks = [
     ok0(copy, 'start a copy while Trip.md still exists');
     assert.equal(copy.out.baseline, null, 'a pass on a note that still exists is not a copy\'s baseline');
   }],
-  ['G19', 'a case-only rename on a case-insensitive vault: start and finish keep the path the index holds, so HEAD never gets a second path', () => {
+  ['G19', 'a case-only rename: HEAD keeps one path, the old one on a case-insensitive vault and the new one on a case-sensitive vault', () => {
     const r = mkrepo();
-    if (git(r.v, ['config', '--bool', 'core.ignorecase'], { ok: [0, 1] }) !== 'true') return;
+    const held = git(r.v, ['config', '--bool', 'core.ignorecase'], { ok: [0, 1] }) === 'true' ? 'trip.md' : 'Trip.md';
     const first = fullPass(r, 'trip.md', 'Day trips: Sintra, ==Cascais=={>>cc-k7f3 comment: swap for Obidos<<}.\n');
     fs.renameSync(abs(r, 'trip.md'), abs(r, 'Trip.md'));
     claudeEdit(r, 'Trip.md', 'Day trips', '==Day trips=={>>cc-m3n4 comment: add Evora<<}');
     vaultBackup(r);
     const s = di(r, ['start', abs(r, 'Trip.md')]);
     ok0(s, 'start');
-    assert.equal(s.out.path, 'trip.md');
-    assert.deepEqual(s.out.baseline, { commit: first.commit, blob: first.blob, path: 'trip.md', by: 'history' });
+    assert.equal(s.out.path, held);
+    const { by, ...baseline } = s.out.baseline;
+    assert.deepEqual(baseline, { commit: first.commit, blob: first.blob, path: 'trip.md' });
+    if (held === 'trip.md') assert.equal(by, 'history');
     claudeResolve(r, 'Trip.md', s.out);
     ok0(di(r, ['finish', abs(r, 'Trip.md')]), 'finish');
-    assert.deepEqual(git(r.v, ['ls-tree', '--name-only', 'HEAD']).split('\n').filter((n) => /trip/i.test(n)), ['trip.md']);
+    assert.deepEqual(git(r.v, ['ls-tree', '--name-only', 'HEAD']).split('\n').filter((n) => /trip/i.test(n)), [held]);
   }],
   ['G20', 'malformed comments and duplicated ids are listed with their lines by find and start; the other threads still resolve and finish keeps both copies', () => {
     const r = mkrepo();
@@ -614,9 +616,7 @@ const checks = [
   }],
 ];
 
-const version = spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout.trim();
-console.log(version);
-if (!/^git version 2\.19\./.test(version)) console.log(`NOTE: this lab targets git 2.19.x; running on ${version}`);
+console.log(spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout.trim());
 
 let pass = 0, total = 0;
 const failed = [];

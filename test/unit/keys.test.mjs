@@ -18,7 +18,7 @@ const TABLE = {
 
 for (const mac of [false, true]) {
   const mod = mac ? 'meta' : 'ctrl', other = mac ? 'ctrl' : 'meta';
-  test(`U9 the save key table holds (${mac ? 'macOS' : 'Windows'})`, () => {
+  test(`U9 the save key table holds (${mac ? 'macOS' : 'Windows/Linux'})`, () => {
     for (const [saveKey, want] of Object.entries(TABLE)) {
       assert.equal(enterAction(ev(), saveKey, mac), want.Enter, `${saveKey} Enter`);
       assert.equal(enterAction(ev('shift'), saveKey, mac), want['Shift+Enter'], `${saveKey} Shift+Enter`);
@@ -26,7 +26,7 @@ for (const mac of [false, true]) {
     }
   });
 
-  test(`U9 IME composition, other modifiers and other keys never save (${mac ? 'macOS' : 'Windows'})`, () => {
+  test(`U9 IME composition, other modifiers and other keys never save (${mac ? 'macOS' : 'Windows/Linux'})`, () => {
     for (const saveKey of Object.keys(TABLE)) {
       for (const mods of ['', mod]) {
         assert.equal(enterAction(ev(mods, { isComposing: true }), saveKey, mac), null, `${saveKey} ${mods} composing`);
@@ -39,7 +39,7 @@ for (const mac of [false, true]) {
     }
   });
 
-  test(`U9 the hint names the keys of the setting (${mac ? 'macOS' : 'Windows'})`, () => {
+  test(`U9 the hint names the keys of the setting (${mac ? 'macOS' : 'Windows/Linux'})`, () => {
     assert.match(saveHint('enter', mac), /^Enter to save · Shift\+Enter for a new line · Esc to cancel$/);
     assert.equal(saveHint('mod-enter', mac), `${mac ? '⌘' : 'Ctrl'}+Enter to save · Esc to cancel`);
     assert.doesNotMatch(saveHint('none', mac), /to save/);
