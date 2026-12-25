@@ -1,4 +1,4 @@
-import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
+import { FORMS, HEADING, ITEM, RUN, blockEnd, blockStart, col, encode, lineStartAt, mask, parse, serializeNote } from '../../skill/doc-iterate/ccformat.mjs';
 import type { Form, Placement, Thread } from '../../skill/doc-iterate/ccformat.mjs';
 
 /** One container prefix: a quote marker, a callout header, a list marker, a task box or a footnote label. */
@@ -36,7 +36,7 @@ export function place(doc: string, from: number, to: number, form: Form): Placem
     while (b > a && /\s/.test(doc[b - 1])) b--;
   };
   trim();
-  const li = lineOf(a), ls = doc.lastIndexOf('\n', a - 1) + 1, line = lines[li];
+  const li = lineOf(a), ls = lineStartAt(doc, a), line = lines[li];
   if (b <= ls + line.length) {
     const p = stripContainers(line);
     a = Math.max(a, ls + p.len);
@@ -98,8 +98,8 @@ function pairs(doc: string, masked: string, ranges: [number, number][], start: n
   if (/^=|=$|==/.test(doc.slice(a, b)) || escaped(doc, b) || unbalanced(doc, a, b)) return false;
   if (form === 'plain' && (doc[a - 1] === '=' || doc[b] === '=' || escaped(doc, a))) return false;
   // A line right after a quote may be a lazy continuation of the quote's paragraph, so count from both starts.
-  const prev = doc.slice(doc.lastIndexOf('\n', start - 2) + 1, Math.max(start - 1, 0));
-  const starts = start > 0 && /^[ \t]*>/.test(prev) ? [start, blockStart(doc, start - 1, ranges)] : [start];
+  const afterQuote = start > 0 && /^[ \t]*>/.test(doc.slice(lineStartAt(doc, start - 1), start - 1));
+  const starts = afterQuote ? [start, blockStart(doc, start - 1, ranges)] : [start];
   return starts.every((s) => delimsBefore(masked, s, a) % 2 === 0);
 }
 

@@ -40,14 +40,18 @@ function gitAt(cwd) {
 
 /** @typedef {{note: string, vault: string, P: string, git: ReturnType<typeof gitAt>, gitDir: string, dir: string, key: string}} Ctx */
 
+/** The root of the git repository holding dir, or null. @param {string} dir */
+function repoRoot(dir) {
+  const top = gitAt(dir)(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
+  return top.status === 0 ? fs.realpathSync.native(top.stdout.trim()) : null;
+}
+
 function vaults() {
   /** @type {string[]} */
   const out = [];
   for (const dir of [process.cwd(), path.dirname(fs.realpathSync.native(fileURLToPath(import.meta.url)))]) {
-    const top = gitAt(dir)(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-    if (top.status !== 0) continue;
-    const vault = fs.realpathSync.native(top.stdout.trim());
-    if (!out.includes(vault)) out.push(vault);
+    const vault = repoRoot(dir);
+    if (vault && !out.includes(vault)) out.push(vault);
   }
   return out;
 }
@@ -89,9 +93,8 @@ function locate(note) {
   const abs = fs.existsSync(given) ? given : resolveName(note);
   if (!fs.statSync(abs).isFile()) throw new Refusal(`not a file: ${abs}`);
   const real = fs.realpathSync.native(abs);
-  const top = gitAt(path.dirname(real))(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-  if (top.status !== 0) throw new Refusal(`the note is not in a git repository: ${real}`);
-  const vault = fs.realpathSync.native(top.stdout.trim());
+  const vault = repoRoot(path.dirname(real));
+  if (!vault) throw new Refusal(`the note is not in a git repository: ${real}`);
   const rel = path.relative(vault, real).split(path.sep).join('/');
   if (rel.startsWith('../') || path.isAbsolute(rel)) throw new Refusal(`the note is outside ${vault}`);
   const git = gitAt(vault);
@@ -394,9 +397,9 @@ function notesIn(vault) {
 function find(dir) {
   let all = vaults();
   if (dir) {
-    const top = gitAt(path.resolve(dir))(['rev-parse', '--show-toplevel'], { ok: [0, 128] });
-    if (top.status !== 0) throw new Refusal(`not in a git repository: ${path.resolve(dir)}`);
-    all = [fs.realpathSync.native(top.stdout.trim())];
+    const vault = repoRoot(path.resolve(dir));
+    if (!vault) throw new Refusal(`not in a git repository: ${path.resolve(dir)}`);
+    all = [vault];
   }
   if (!all.length) throw new Refusal(`not in a git repository, and neither is the skill folder: ${process.cwd()}`);
   /** @type {{vault: string, notes: ReturnType<typeof notesIn>}[]} */

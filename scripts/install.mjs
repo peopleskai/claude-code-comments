@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,31 +20,27 @@ try {
 if (!values.vault && !values['skill-only']) die(USAGE);
 if (values['plugin-only'] && values['skill-only']) die(`--plugin-only and --skill-only exclude each other\n${USAGE}`);
 
-const read = (rel) => {
-  const b = readFileSync(path.join(root, rel));
-  return b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? b.subarray(3) : b;
-};
-const write = (dest, bytes) => {
-  mkdirSync(path.dirname(dest), { recursive: true });
-  writeFileSync(dest, bytes);
-  console.log(`wrote ${dest}`);
+/** Copies files, given relative to the repo root, into dir. */
+const install = (files, dir) => {
+  mkdirSync(dir, { recursive: true });
+  for (const f of files) {
+    const dest = path.join(dir, path.basename(f));
+    copyFileSync(path.join(root, f), dest);
+    console.log(`wrote ${dest}`);
+  }
 };
 
 if (!values['skill-only']) {
   const vault = path.resolve(values.vault);
-  if (!existsSync(vault) || !statSync(vault).isDirectory()) die(`no such folder: ${vault}`);
   if (!existsSync(path.join(vault, '.obsidian'))) die(`not an Obsidian vault (no .obsidian folder): ${vault}`);
   const files = ['plugin/dist/main.js', 'plugin/manifest.json', 'plugin/styles.css'];
   const missing = files.filter((f) => !existsSync(path.join(root, f)));
   if (missing.length) die(`missing ${missing.join(', ')}; run npm run build first`);
-  const bytes = files.map(read);
-  const dir = path.join(vault, '.obsidian', 'plugins', JSON.parse(bytes[1].toString('utf8')).id);
-  files.forEach((f, i) => write(path.join(dir, path.basename(f)), bytes[i]));
+  const { id } = JSON.parse(readFileSync(path.join(root, 'plugin/manifest.json'), 'utf8'));
+  install(files, path.join(vault, '.obsidian', 'plugins', id));
 }
 
 if (!values['plugin-only']) {
-  const names = ['SKILL.md', 'doc-iterate.mjs', 'ccformat.mjs', 'guard.mjs'].filter((n) => existsSync(path.join(root, 'skill/doc-iterate', n)));
-  if (!names.length) die('no skill files in skill/doc-iterate');
   const skills = path.resolve(values.skills ?? path.join(os.homedir(), '.claude', 'skills'));
-  for (const n of names) write(path.join(skills, 'doc-iterate', n), read(`skill/doc-iterate/${n}`));
+  install(['SKILL.md', 'doc-iterate.mjs', 'ccformat.mjs', 'guard.mjs'].map((n) => `skill/doc-iterate/${n}`), path.join(skills, 'doc-iterate'));
 }

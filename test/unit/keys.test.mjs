@@ -1,4 +1,4 @@
-// U9: the "Save comment with" setting (DESIGN §2.1): which Enter saves, which types a newline, and the hint, per platform.
+// U9: the "Save comment with" setting: which Enter saves, which types a newline, and the hint, per platform.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { enterAction, saveHint } from '../../plugin/src/keys.ts';

@@ -1,5 +1,5 @@
-// plugin.cdp.mjs: E1-E13 (DESIGN §4), X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (the interrogate
-// round's root causes T-X, DESIGN §8) against a real, isolated Obsidian driven over CDP with trusted input.
+// plugin.cdp.mjs: E1-E13, X1-X3 (refusal, re-locate/abort, point-anchor edit) and RT-RX (regressions) against a real,
+// isolated Obsidian driven over CDP with trusted input.
 // usage: node test/e2e/plugin.cdp.mjs   (Windows, Obsidian installed in %LOCALAPPDATA%\Programs\Obsidian)
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

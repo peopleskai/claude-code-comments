@@ -1,4 +1,4 @@
-import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
+import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, lineEndAt, lineStartAt, lowerBound, mask, parse, strip, threadRemoveChanges } from './ccformat.mjs';
 
 /** @typedef {import('./ccformat.mjs').Thread} Thread */
 /** @typedef {import('./ccformat.mjs').Parsed} Parsed */
@@ -17,7 +17,7 @@ import { ITEM, NOTE, blank, blockEnd, blockStart, col, decode, encode, lineCol, 
  * @typedef {{j: number, q?: number, lo?: number, hi?: number}} Miss part j is not at q, or not anywhere in [lo, hi]
  * @typedef {{id: string, insertAt: number, indent: string}} ResearchTarget
  * @typedef {{line: number, col: number, beforeLine: number, expected: string, actual: string, context: string}} Mismatch
- * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], callouts: number, spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
+ * @typedef {{ok: true, outcomes: Record<string, Outcome>, replies: {id: string, body: string}[], spans: [number, number][], strays: {id: string, at: number}[]} | {ok: false, mismatch: Mismatch}} MatchResult
  * spans: where each block's text sits in the edited note. strays: a "==" left next to a resolved plain anchor's text
  * @typedef {{kind: 'insert', from: number, to: number, text: string} | {kind: 'delete', from: number, to: number, text: string, left: string|null, right: string|null}} UserEdit
  * an edit the user made since the last pass, in raw checkpoint offsets. insert: the tokens the user added, at [from, to).
@@ -64,13 +64,6 @@ function occurrences(doc, s) {
   return out;
 }
 
-/** @param {number[]} xs @param {number} v */
-function lowerBound(xs, v) {
-  let lo = 0, hi = xs.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (xs[mid] < v) lo = mid + 1; else hi = mid; }
-  return lo;
-}
-
 /** @param {number[]} a @param {number[]} b sorted */
 const merge = (a, b) => (b.length ? [...new Set([...a, ...b])].sort((x, y) => x - y) : a);
 
@@ -104,14 +97,13 @@ export function conflictLine(doc) {
 /**
  * Splits the checkpoint text into literals, slots and comment blocks.
  * @param {string} before checkpoint text, LF
- * @param {import('./ccformat.mjs').Parsed} [parsed] parseNote(before)
+ * @param {Parsed} parsed parseNote(before)
  */
-export function buildPattern(before, parsed = parseNote(before)) {
+export function buildPattern(before, parsed) {
   const { ranges } = mask(before);
-  const lineStart = (/** @type {number} */ o) => before.lastIndexOf('\n', o - 1) + 1;
   const groupStart = (/** @type {number} */ o) => {
     let s = blockStart(before, o, ranges);
-    while (s > 0 && before.slice(lineStart(s - 1), s - 1).trim()) {
+    while (s > 0 && before.slice(lineStartAt(before, s - 1), s - 1).trim()) {
       const p = blockStart(before, s - 1, ranges);
       if (p >= s) break;
       s = p;
@@ -132,11 +124,11 @@ export function buildPattern(before, parsed = parseNote(before)) {
     const a = t.anchor;
     const rm = threadRemoveChanges(before, t)[0];
     let blockAbove = -1;
-    if (a.point && (before[rm.from] === '\n' || rm.from === lineStart(rm.from))) {
+    if (a.point && (before[rm.from] === '\n' || rm.from === lineStartAt(before, rm.from))) {
       const end = before[rm.from] === '\n' ? rm.from : rm.from - 1;
       if (end >= 0) {
         lineAboveEnd[t.id] = end;
-        if (before.slice(lineStart(end), end).trim()) blockAbove = end;
+        if (before.slice(lineStartAt(before, end), end).trim()) blockAbove = end;
       }
     }
     if (t.kind === 'comment') {
@@ -227,19 +219,12 @@ export function buildPattern(before, parsed = parseNote(before)) {
  * @param {string} doc @param {import('./ccformat.mjs').Anchor} a @param {[number, number][]} ranges
  */
 function indentOf(doc, a, ranges) {
-  const ls = doc.lastIndexOf('\n', a.from - 1) + 1;
+  const ls = lineStartAt(doc, a.from);
   if (a.point) return /^[ \t]*$/.test(doc.slice(ls, a.from)) ? doc.slice(ls, a.from) : '';
   const bs = blockStart(doc, a.from, ranges);
-  const first = doc.slice(bs, (doc.indexOf('\n', bs) + 1 || doc.length + 1) - 1);
+  const first = doc.slice(bs, lineEndAt(doc, bs));
   const item = ITEM.exec(first);
   return item ? ' '.repeat(col(item[0])) : /^[ \t]*/.exec(first)?.[0] ?? '';
-}
-
-/** @param {string} doc @param {number} p @param {number} q */
-function endsInNewline(doc, p, q) {
-  let i = q - 1;
-  while (i >= p && (doc[i] === ' ' || doc[i] === '\t')) i--;
-  return i >= p && doc[i] === '\n';
 }
 
 /**
@@ -340,7 +325,7 @@ function matchAfter(before, parts, blocks, after) {
             if (after.startsWith(pre + e.fixed + post, p)) moves.push({ q: p + pre.length + e.fixed.length + post.length, alt: 'resolved', stray: pre ? p : p + e.fixed.length });
           }
         }
-      } else for (const q of freeEnds(j, p)) if (!(e.point && endsInNewline(after, p, q))) moves.push({ q, alt: 'resolved' });
+      } else for (const q of freeEnds(j, p)) if (!(e.point && /\n[ \t]*$/.test(after.slice(p, q)))) moves.push({ q, alt: 'resolved' });
     } else {
       if (after.startsWith(e.raw, p)) moves.push({ q: p + e.raw.length, alt: 'same' });
       if (after.startsWith(e.head, p)) {
@@ -369,9 +354,7 @@ function matchAfter(before, parts, blocks, after) {
     const outcomes = {};
     const replies = [];
     const strays = [];
-    let callouts = 0;
     parts.forEach((e, j) => {
-      if (e.kind === 'callouts') callouts += 1;
       if (e.kind !== 'thread') return;
       const c = choice[j];
       outcomes[e.t.id] = /** @type {Outcome} */ (c.alt);
@@ -382,7 +365,7 @@ function matchAfter(before, parts, blocks, after) {
     const at = (/** @type {(e: Part) => boolean} */ f) => { const j = parts.findIndex(f); return partStart[j < 0 ? parts.length : j]; };
     /** @type {[number, number][]} */
     const spans = blocks.map((b, i) => [at((e) => e.from >= b.from), at((e) => e.from >= b.to && !(e.kind === 'lit' && e.block === i))]);
-    return { ok: true, outcomes, replies, callouts, spans, strays };
+    return { ok: true, outcomes, replies, spans, strays };
   }
   return { ok: false, mismatch: diagnose(before, parts, after, misses) };
 }
@@ -679,7 +662,7 @@ function blockCount(text) {
   const { ranges } = mask(text);
   let n = 0;
   for (let o = 0; o < text.length; ) {
-    const e = text.indexOf('\n', o), le = e < 0 ? text.length : e;
+    const le = lineEndAt(text, o);
     if (text.slice(o, le).trim()) { n++; o = blockEnd(text, o, ranges) + 1; } else o = le + 1;
   }
   return n;
@@ -712,7 +695,7 @@ function addedBlocks(before, after, blocks, { outcomes, spans }) {
  * The whole finish check.
  * @param {string} before checkpoint text, LF @param {string} after edited text, LF
  * @param {UserEdit[]} [edits] userEdits(baseline, before), or none on a first pass
- * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[], callouts: number}}
+ * @returns {{threads: {id: string, kind: string, status: string, outcome: Outcome|null}[], problems: Problem[]}}
  */
 export function guard(before, after, edits = []) {
   const parsed = parseNote(before), parsedAfter = parseNote(after);
@@ -734,10 +717,10 @@ export function guard(before, after, edits = []) {
   if (!r.ok) {
     const m = r.mismatch;
     if (!problems.length) problems.push({ code: 'MISMATCH', ...m, message: `line ${m.line}: expected ${JSON.stringify(m.expected)} but found ${JSON.stringify(m.actual)} after ${JSON.stringify(m.context)}` });
-    return { threads, problems, callouts: 0 };
+    return { threads, problems };
   }
   const shape = addedBlocks(before, after, pattern.blocks, r);
-  if (shape.length) return { threads, problems: problems.length ? problems : shape, callouts: r.callouts };
+  if (shape.length) return { threads, problems: problems.length ? problems : shape };
   for (const t of threads) {
     if (t.status === 'open' && t.outcome === 'same') problems.push({ code: 'UNADDRESSED', id: t.id, message: `cc-${t.id} (${t.kind}) is still open` });
     if (t.status === 'waiting' && t.outcome !== 'same') problems.push({ code: 'WAITING_TOUCHED', id: t.id, message: `cc-${t.id} waits on the user but was ${t.outcome}` });
@@ -746,5 +729,5 @@ export function guard(before, after, edits = []) {
   for (const rep of r.replies) {
     if (encode(decode(rep.body)) !== rep.body) problems.push({ code: 'BADREPLY', id: rep.id, message: `cc-${rep.id} reply body is not encoded; use the encode command: ${JSON.stringify(rep.body.slice(0, EXCERPT))}` });
   }
-  return { threads, problems, callouts: r.callouts };
+  return { threads, problems };
 }

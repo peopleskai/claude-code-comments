@@ -1,4 +1,4 @@
-// Skill git lab (DESIGN §4 G1-G17, G5b): drives skill/doc-iterate/doc-iterate.mjs against throwaway repos with a bare origin.
+// Skill git lab: drives skill/doc-iterate/doc-iterate.mjs against throwaway repos with a bare origin.
 // The notes mix plain ==text== and CriticMarkup {==text==} anchors, and a comment's block holds a user ==highlight==.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

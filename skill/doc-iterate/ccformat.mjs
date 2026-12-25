@@ -24,13 +24,14 @@ export const RUN = () => /(?:\{==((?:(?!\{==|==\})[^\n])+)==\}|==((?:(?!==)[^\n]
 // Line regexes run on lines split at "\n", so a CRLF line still ends in "\r": every "$" here allows one.
 export const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|\r?$)/;
 export const HEADING = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
-const STARTER = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)|`{3,}|~{3,})|^ {0,3}#{1,6}(?:[ \t]|\r?$)/;
+/** @param {string} line */
+const startsBlock = (line) => ITEM.test(line) || HEADING.test(line) || /^[ \t]*(?:`{3,}|~{3,})/.test(line);
 const FENCE = /^(?<prefix>(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])[ \t]))*)[ \t]*(?<marker>`{3,}|~{3,})/;
 const QUOTE_LINE = /^[ \t]*>/;
 /** @param {string} doc @param {number} o */
-const lineStartAt = (doc, o) => doc.lastIndexOf('\n', o - 1) + 1;
+export const lineStartAt = (doc, o) => doc.lastIndexOf('\n', o - 1) + 1;
 /** @param {string} doc @param {number} o */
-const lineEndAt = (doc, o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
+export const lineEndAt = (doc, o) => { const e = doc.indexOf('\n', o); return e < 0 ? doc.length : e; };
 /** The masked range spanning more than one line that touches [s, e]. @param {string} doc @param {[number, number][]} ranges @param {number} s @param {number} e */
 const multiLineRange = (doc, ranges, s, e) => ranges.find(([a, b]) => a <= e && b >= s && doc.slice(a, b).includes('\n'));
 /** @param {string} line */
@@ -151,14 +152,20 @@ export function blank(doc, ranges) {
   return out + doc.slice(p);
 }
 
+/** Index of the first of the sorted xs that is at least v. @param {number[]} xs @param {number} v */
+export function lowerBound(xs, v) {
+  let lo = 0, hi = xs.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (xs[mid] < v) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
 /** A function from an offset in doc to its 1-based line and column. @param {string} doc */
 export function lineCol(doc) {
   const nl = [];
   for (let i = doc.indexOf('\n'); i >= 0; i = doc.indexOf('\n', i + 1)) nl.push(i);
   return (/** @type {number} */ o) => {
-    let lo = 0, hi = nl.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (nl[mid] < o) lo = mid + 1; else hi = mid; }
-    return { line: lo + 1, col: o - (lo ? nl[lo - 1] + 1 : 0) + 1 };
+    const i = lowerBound(nl, o);
+    return { line: i + 1, col: o - (i ? nl[i - 1] + 1 : 0) + 1 };
   };
 }
 
@@ -195,7 +202,7 @@ export function parse(doc) {
     const textFrom = point ? from : from + (r[1] === undefined ? 2 : 3), textTo = point ? from : textFrom + text.length;
     /** @type {Anchor} */
     const anchor = { from, to, text: point ? null : doc.slice(textFrom, textTo), textFrom, textTo, notes, line: at(from).line, point };
-    const ls = doc.lastIndexOf('\n', from - 1) + 1;
+    const ls = lineStartAt(doc, from);
     if (point && ls >= 2 && doc[ls - 2] === '\n' && /^[ \t]*$/.test(doc.slice(ls, from)) && (to === doc.length || doc[to] === '\n')) anchor.pointFrom = ls - 2;
     threads.push({ id, kind: /** @type {UserKind} */ (notes[0].kind), anchor, status: notes[notes.length - 1].kind === 'reply' ? 'waiting' : 'open' });
   }
@@ -210,9 +217,8 @@ export function parse(doc) {
 function removal(doc, a) {
   if (!a.point) return { from: a.from, to: a.to, keep: [a.textFrom, a.textTo] };
   if (a.pointFrom !== undefined) return { from: a.pointFrom, to: a.to };
-  const ls = doc.lastIndexOf('\n', a.from - 1) + 1, le = doc.indexOf('\n', a.to);
-  const e = le < 0 ? doc.length : le;
-  if (/^[ \t]*\r?$/.test(doc.slice(ls, a.from) + doc.slice(a.to, e))) return le >= 0 ? { from: ls, to: le + 1 } : { from: Math.max(ls - 1, 0), to: e };
+  const ls = lineStartAt(doc, a.from), le = lineEndAt(doc, a.to);
+  if (/^[ \t]*\r?$/.test(doc.slice(ls, a.from) + doc.slice(a.to, le))) return le < doc.length ? { from: ls, to: le + 1 } : { from: Math.max(ls - 1, 0), to: le };
   return { from: a.from, to: a.to };
 }
 
@@ -291,7 +297,7 @@ export function blockEnd(doc, offset, ranges = mask(doc).ranges) {
   if (!doc.slice(ls, le).trim()) return le;
   while (le < doc.length) {
     const ns = le + 1, ne = lineEndAt(doc, ns), next = doc.slice(ns, ne), cur = doc.slice(ls, le);
-    if (!next.trim() || HEADING.test(cur) || STARTER.test(next) || multiLineRange(doc, ranges, ns, ne) || QUOTE_LINE.test(cur) !== QUOTE_LINE.test(next)) break;
+    if (!next.trim() || HEADING.test(cur) || startsBlock(next) || multiLineRange(doc, ranges, ns, ne) || QUOTE_LINE.test(cur) !== QUOTE_LINE.test(next)) break;
     ls = ns;
     le = ne;
   }
@@ -307,7 +313,7 @@ export function blockStart(doc, offset, ranges = mask(doc).ranges) {
   const r = multiLineRange(doc, ranges, ls, le);
   if (r) return lineStartAt(doc, r[0]);
   if (!doc.slice(ls, le).trim()) return ls;
-  while (ls > 0 && !STARTER.test(doc.slice(ls, le))) {
+  while (ls > 0 && !startsBlock(doc.slice(ls, le))) {
     const pe = ls - 1, ps = lineStartAt(doc, pe), prev = doc.slice(ps, pe);
     if (!prev.trim() || HEADING.test(prev) || multiLineRange(doc, ranges, ps, pe) || QUOTE_LINE.test(prev) !== QUOTE_LINE.test(doc.slice(ls, le))) break;
     ls = ps;

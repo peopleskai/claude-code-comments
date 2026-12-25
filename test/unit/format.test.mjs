@@ -1,4 +1,4 @@
-// U1-U4 (DESIGN §4): encoding, parsing, malformed input and masking in ccformat, for both anchor forms.
+// U1-U4: encoding, parsing, malformed input and masking in ccformat, for both anchor forms.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { blockEnd, blockStart, decode, encode, mask, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';
@@ -30,7 +30,7 @@ for (const form of FORMS) {
   const f = (s) => inForm(form, s);
   const [open] = DELIMS[form];
 
-  test(`U2 parse handles every §1.1 example exactly (${form})`, () => {
+  test(`U2 parse handles every example exactly (${form})`, () => {
     const l1 = f('She walked ==slowly to the door=={>>cc-k7f3 comment: make this tenser<<}.');
     const l2 = f('Why ==three phases=={>>cc-a1b2 question: why not two?<<}{>>cc-a1b2 reply: Phase 2 has a gate.<<}{>>cc-a1b2 question: which gate?<<}');
     const l4 = '{>>cc-p0p1 comment: &#91;on "npm run build --prod"&#93; explain the flags<<}';
