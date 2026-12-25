@@ -1,4 +1,4 @@
-# Pushing a tag such as 0.1.0 builds the Obsidian plugin and publishes the files Obsidian downloads.
+# Pushing a tag such as 0.1.0 runs the tests, then builds the Obsidian plugin and publishes the files Obsidian downloads.
 name: Release
 on:
   push:
@@ -6,7 +6,10 @@ on:
 permissions:
   contents: write
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
   release:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,8 +24,6 @@ jobs:
           done
       - run: npm ci
       - run: npm run build
-      - run: npm test
-      - run: npm run test:lab
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
