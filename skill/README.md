@@ -1,4 +1,4 @@
-# doc-iterate
+# obsidian-comments: the /doc-iterate skill
 
 This Claude Code plugin holds one skill, `doc-iterate`. It works through the comments you left on a Markdown note in Obsidian:
 
@@ -15,7 +15,7 @@ Comments are added with the Claude Code Comments Obsidian plugin, from the same 
 In a terminal, with Claude Code 2.1.292 or later:
 
 ```sh
-claude plugin install doc-iterate --marketplace peopleskai/claude-code-comments
+claude plugin install obsidian-comments --marketplace peopleskai/claude-code-comments
 ```
 
 ## Use

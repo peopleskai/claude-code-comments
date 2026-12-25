@@ -15,7 +15,7 @@ You need Obsidian on desktop, [Claude Code](https://claude.com/claude-code) 2.1.
 **2. The `/doc-iterate` skill.** In a terminal:
 
 ```sh
-claude plugin install doc-iterate --marketplace peopleskai/claude-code-comments
+claude plugin install obsidian-comments --marketplace peopleskai/claude-code-comments
 ```
 
 ## Example
