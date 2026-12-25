@@ -43,6 +43,7 @@ const write = (s) => fs.writeFileSync(notePath, s);
 
 function setup() {
   if (pass === '1') {
+    if (fs.existsSync(vault) && fs.readdirSync(vault).length && !fs.existsSync(notePath)) throw new Error(`${vault} holds files this script did not write: pass a new folder`);
     fs.rmSync(vault, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(notePath), { recursive: true });
     git('init', '-q');

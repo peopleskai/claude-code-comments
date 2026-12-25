@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blockEnd, blockStart, decode, encode, mask, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';
+import { decode, encode, parse, serializeNote, strip } from '../../skill/doc-iterate/ccformat.mjs';
 import { DELIMS, FORMS, inForm } from './forms.mjs';
 
 const rng = (seed) => () => ((seed = (seed + 0x6d2b79f5) | 0), (((seed ^ (seed >>> 15)) * (1 | seed)) >>> 0) / 2 ** 32);
@@ -82,22 +82,20 @@ for (const form of FORMS) {
     assert.deepEqual(parse('Only ==my own== highlights ==here==.\n'), { threads: [], malformed: [] });
   });
 
-  test(`U3 malformed input is reported, never thrown (${form})`, () => {
+  test(`U3 broken markup is reported with its line and the reason SKILL.md explains, and never crashes (${form})`, () => {
     const two = f('==a=={>>cc-abcd comment: x<<} and ==b=={>>cc-abcd comment: y<<}');
     const cases = [
-      ['mixed ids', f('a ==b=={>>cc-aaaa comment: x<<}{>>cc-bbbb reply: y<<}'), 1, 3],
-      ['unknown kind', 'a {>>cc-abcd todo: x<<}', 1, 3],
-      ['unterminated', 'a\n  {>>cc-abcd comment: no end', 2, 3],
-      ['bad id', '{>>cc-ABCD comment: x<<}', 1, 1],
-      ['body across lines', 'ok\n{>>cc-abcd comment: a\nb<<}', 2, 1],
-      ['thread opened by a reply', f('x ==y=={>>cc-abcd reply: hi<<}'), 1, 3],
-      ['two anchors with one id', two, 1, two.indexOf(`${open}b`) + 1],
+      ['mixed ids', f('a ==b=={>>cc-aaaa comment: x<<}{>>cc-bbbb reply: y<<}'), 1, 3, 'notes with different ids in one anchor'],
+      ['unknown kind', 'a {>>cc-abcd todo: x<<}', 1, 3, 'unparsable {>>cc- note'],
+      ['unterminated', 'a\n  {>>cc-abcd comment: no end', 2, 3, 'unparsable {>>cc- note'],
+      ['bad id', '{>>cc-ABCD comment: x<<}', 1, 1, 'unparsable {>>cc- note'],
+      ['body across lines', 'ok\n{>>cc-abcd comment: a\nb<<}', 2, 1, 'unparsable {>>cc- note'],
+      ['thread opened by a reply', f('x ==y=={>>cc-abcd reply: hi<<}'), 1, 3, 'cc-abcd starts with a reply'],
+      ['two anchors with one id', two, 1, two.indexOf(`${open}b`) + 1, 'cc-abcd has more than one anchor'],
     ];
-    for (const [name, doc, line, col] of cases) {
+    for (const [name, doc, line, col, reason] of cases) {
       const { malformed } = parse(doc);
-      assert.equal(malformed.length, 1, name);
-      assert.deepEqual([malformed[0].line, malformed[0].col], [line, col], name);
-      assert.equal(typeof malformed[0].reason, 'string', name);
+      assert.deepEqual(malformed, [{ line, col, reason }], name);
     }
     assert.equal(parse('{>>cc-abcd comment: &#99999999999;<<}').threads[0].anchor.notes[0].body, '&#99999999999;');
 
@@ -132,18 +130,21 @@ for (const form of FORMS) {
   });
 }
 
-test('F mask returns disjoint ranges, so a fence inside %% or an indented line inside $$ keeps every offset', () => {
-  const p17 = 'Intro paragraph.\n\n%% TODO later, keep this snippet:\n```js\nconst x = 1;\n```\n%%\n\nWhy ==three phases=={>>cc-a1b2 question: why not two?<<} here.\n\nSecond ==para=={>>cc-c3d4 comment: tighten<<} here too.\n';
-  const min2 = '$$\n\n    w\n{>>cc-a1b2 question: <<}$$';
-  for (const doc of [p17, min2, 'a $$\n    x\n```\ny\n```\n$$ b ==c=={>>cc-e5f6 comment: d<<}']) {
-    const { text, ranges } = mask(doc);
-    assert.equal(text.length, doc.length, JSON.stringify(doc));
-    for (let i = 1; i < ranges.length; i++) assert.ok(ranges[i - 1][1] <= ranges[i][0], `overlap in ${JSON.stringify(ranges)}`);
-    const s = strip(doc);
-    assert.equal(s.rawOffsets.length, s.text.length + 1, JSON.stringify(doc));
+test('F a comment after a %% or $$ block that holds a fence or indented code is found, and removing it restores the note', () => {
+  const cases = [
+    ['Intro.\n\n%% TODO later:\n```js\nconst x = 1;\n```\n%%\n\nWhy ', '==three phases=={>>cc-a1b2 question: why not two?<<}', 'three phases', ' here.\n'],
+    ['a $$\n    x\n```\ny\n```\n$$ b ', '==c=={>>cc-e5f6 comment: d<<}', 'c', '\n'],
+  ];
+  for (const [before, anchor, text, after] of cases) {
+    const doc = before + anchor + after;
+    const { threads, malformed } = parse(doc);
+    assert.deepEqual(malformed, []);
+    assert.deepEqual(threads.map((t) => doc.slice(t.anchor.from, t.anchor.to)), [anchor]);
+    assert.equal(strip(doc).text, before + text + after);
   }
-  const { threads } = parse(p17);
-  assert.deepEqual(threads.map((t) => [t.id, p17.slice(t.anchor.from, t.anchor.to)]), [['a1b2', '==three phases=={>>cc-a1b2 question: why not two?<<}'], ['c3d4', '==para=={>>cc-c3d4 comment: tighten<<}']]);
+  const hidden = '$$\n\n    w\n{>>cc-a1b2 question: <<}$$';
+  assert.deepEqual(parse(hidden), { threads: [], malformed: [] });
+  assert.equal(strip(hidden).text, hidden);
 });
 
 test('N a CRLF note masks its fences and frontmatter like the LF note', () => {
@@ -172,18 +173,6 @@ test('Q a fence opened after a list marker or > is masked, and ends with its con
   assert.deepEqual(parse(`\`\`\`md\n> \`\`\`\n${note}\n\`\`\``), { threads: [], malformed: [] });
   // The list item a fence opens on stays open: its 4-space paragraph after a blank line is text, not indented code.
   assert.deepEqual(parse(`- \`\`\`\n  code\n  \`\`\`\n\n    Real ${note}`).threads.map((t) => t.id), ['k7f3']);
-});
-
-test('D blockEnd and blockStart stop where a quote or callout meets a paragraph', () => {
-  const doc = 'We leave ==early=={>>cc-k7f3 comment: say what time<<}.\n> [!warning] My note\n> Never book the 7:10 train.\n\nNext paragraph.\n';
-  const first = doc.indexOf('\n');
-  assert.equal(blockEnd(doc, doc.indexOf('early')), first);
-  assert.equal(blockStart(doc, doc.indexOf('Never')), first + 1);
-  assert.equal(blockEnd(doc, doc.indexOf('Never')), doc.indexOf('\n\nNext'));
-  const lazy = '> quoted line\nplain line\n\nNext';
-  assert.equal(blockEnd(lazy, 2), lazy.indexOf('\nplain'));
-  assert.equal(blockStart(lazy, lazy.indexOf('plain')), lazy.indexOf('plain'));
-  assert.equal(blockEnd(lazy, lazy.indexOf('plain')), lazy.indexOf('\n\nNext'));
 });
 
 test('U2 one note can hold both forms', () => {

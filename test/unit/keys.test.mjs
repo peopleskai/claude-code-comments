@@ -40,9 +40,9 @@ for (const mac of [false, true]) {
   });
 
   test(`U9 the hint names the keys of the setting (${mac ? 'macOS' : 'Windows/Linux'})`, () => {
-    assert.match(saveHint('enter', mac), /^Enter to save · Shift\+Enter for a new line · Esc to cancel$/);
+    assert.equal(saveHint('enter', mac), 'Enter to save · Shift+Enter for a new line · Esc to cancel');
     assert.equal(saveHint('mod-enter', mac), `${mac ? '⌘' : 'Ctrl'}+Enter to save · Esc to cancel`);
-    assert.doesNotMatch(saveHint('none', mac), /to save/);
+    assert.equal(saveHint('none', mac), 'Enter for a new line · Esc to cancel');
   });
 }
 

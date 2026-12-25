@@ -50,18 +50,18 @@ for (const form of FORMS) test(`U5 placement: each row and named case (${form})`
     ['table delimiter row', '| a | b |\n|:---|---:|\n| 1 | 2 |', ':---', '| 1 | 2 |', ''],
   ];
   // Obsidian pairs == runs left to right, so a plain anchor that touches or sits inside the user's highlight would pair
-  // its == with the user's: these go after the block instead.
+  // its == with the user's: these go after the block instead. 'both' marks the ones a {==text==} anchor would break too.
   const highlight = [
-    ['inside a user highlight', 'Keep ==this whole part== here.', 'whole', 'Keep ==this whole part== here.', ''],
-    ['the text of a user highlight', 'Keep ==this== here.', 'this', 'Keep ==this== here.', ''],
+    ['inside a user highlight', 'Keep ==this whole part== here.', 'whole', 'Keep ==this whole part== here.', '', 'both'],
+    ['the text of a user highlight', 'Keep ==this== here.', 'this', 'Keep ==this== here.', '', 'both'],
     ['a whole user highlight', 'Keep ==this== here.', '==this==', 'Keep ==this== here.', ''],
     ['touching a user highlight before it', 'Keep ==this==here now.', 'here', 'Keep ==this==here now.', ''],
     ['touching a user highlight after it', 'Keep here==this== now.', 'here', 'Keep here==this== now.', ''],
-    ['holding ==', 'Keep a == b here.', 'a == b', 'Keep a == b here.', ''],
-    ['after an unclosed == earlier in the paragraph', 'So a == b holds.\nThen more text.', 'more', 'Then more text.', ''],
+    ['holding ==', 'Keep a == b here.', 'a == b', 'Keep a == b here.', '', 'both'],
+    ['after an unclosed == earlier in the paragraph', 'So a == b holds.\nThen more text.', 'more', 'Then more text.', '', 'both'],
     ['next to a single =', 'Set x=z now.', 'z', 'Set x=z now.', ''],
   ];
-  for (const [name, doc, sel, blockLast, indent] of [...point, ...(form === 'plain' ? highlight : [])]) {
+  for (const [name, doc, sel, blockLast, indent] of [...point, ...highlight.filter((h) => form === 'plain' || h[5] === 'both')]) {
     const p = place(doc, ...span(doc, sel), form);
     assert.deepEqual(p && [p.type, p.afterOffset, p.indent], ['point', lineEndOf(doc, blockLast), indent], name);
   }
@@ -160,17 +160,6 @@ test('R a selection that intersects the user\'s CriticMarkup gets a point anchor
     assert.equal(added(doc, 'Keep', form).p.type, 'inline', `outside every span (${form})`);
     assert.equal(added(doc, 'end', form).p.type, 'inline', `after every span (${form})`);
   }
-});
-
-test('S the CriticMarkup form keeps the user\'s ==highlights== intact too', () => {
-  const highlight = [
-    ['Keep ==this whole part== here.', 'whole'],
-    ['Keep ==this== here.', 'this'],
-    ['So a == b holds.\nThen more text.', 'more'],
-    ['Keep a == b here.', 'a == b'],
-  ];
-  for (const [doc, sel] of highlight) assert.ok(isPoint(added(doc, sel, 'critic').p), doc);
-  assert.equal(added('Keep ==this== and that.', 'that', 'critic').p.type, 'inline');
 });
 
 test('T a point anchor goes after the first block, from the selection\'s own, that a blank line or EOF follows', () => {

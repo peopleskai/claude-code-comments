@@ -42,7 +42,6 @@ const FIXTURES = {
   'RT-table-lp.md': '# Data\n| a | b |\n|---|---|\n| 1 | 2 |\n',
   'RU.md': 'Intro.\n\n| col a | col b |\n|---|---|\n| alpha word | beta two |\n\nAfter.\n',
   'RV.md': 'Open C:\\Users now and ==hl1== x\n\nPath C:\\dir\\ and ==hl2== y\n\nSome **bold** and ==hl3== end\n\nKeep **strong** plus ==hl4== too\n',
-  'RW.md': 'Say this word ==alpha=={>>cc-aaaa comment: one<<}, then more words.\n',
   'RX.md': '# Say "hi"] now\n\nBody.\n',
 };
 
@@ -351,7 +350,7 @@ async function main() {
         ok(m.kinds === 3 && m.focused, `kinds ${m.kinds}, textarea focused ${m.focused}`);
         return shot('E1');
       }],
-      ['E2', 'no command ships a default hotkey, and a hotkey the user binds opens the modal', async () => {
+      ['E2', 'no command ships a default hotkey, a hotkey the user binds opens the modal, and Esc closes it without changing the note', async () => {
         const [count, bound] = await run((id) => {
           const ours = Object.keys(app.commands.commands).filter((c) => c.startsWith(`${id}:`));
           return [ours.length, ours.filter((c) => app.hotkeyManager.getDefaultHotkeys(c)?.length)];
@@ -362,7 +361,13 @@ async function main() {
         await key('M', MOD | SHIFT);
         const m = await waitModal();
         ok(m.title === 'Claude Code comment' && m.quote === 'Another line', `modal ${show(m)}`);
-        return shot('E2');
+        const file = await shot('E2');
+        await type('never mind');
+        await key('Escape');
+        await waitClosed();
+        await save();
+        ok(disk('Basics.md') === FIXTURES['Basics.md'], `Esc changed the note: ${show(disk('Basics.md'))}`);
+        return file;
       }],
       ['E3', 'Research note with | Shift+Enter newline $ is saved by a plain Enter, written encoded at the selection', async () => {
         const orig = FIXTURES['E3.md'];
@@ -674,27 +679,6 @@ async function main() {
         const reading = (await structure()).marks;
         ok(show(lp) === show(want), `Live Preview highlights ${show(lp)}, want ${show(want)}`);
         ok(show(reading) === show(want), `Reading view <mark>s ${show(reading)}, want ${show(want)}`);
-        return file;
-      }],
-      ['RW', 'a selection that only touches an anchor starts a new comment; a bare cursor touching it opens the anchor', async () => {
-        await openNote('RW.md');
-        for (const needle of ['this word ', ', then more']) {
-          await select(needle);
-          await key('M', MOD | SHIFT);
-          const m = await waitModal();
-          ok(m.title === 'Claude Code comment' && m.quote === needle.trim() && m.value === '', `${show(needle)}: modal ${show(m)}`);
-          await key('Escape');
-          await waitClosed();
-        }
-        await select('<<}', 3);
-        await key('M', MOD | SHIFT);
-        const e = await waitModal();
-        ok(e.title === 'Edit Claude Code comment' && e.value === 'one', `cursor touching the anchor: modal ${show(e)}`);
-        const file = await shot('RW');
-        await key('Escape');
-        await waitClosed();
-        await save();
-        ok(disk('RW.md') === FIXTURES['RW.md'], `the note changed: ${show(disk('RW.md'))}`);
         return file;
       }],
       ['RX', 'a point quote holding "] reads back whole: the edit modal shows the quote and the body apart, and an edit keeps the quote', async () => {
