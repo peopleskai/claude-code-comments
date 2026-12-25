@@ -32,10 +32,10 @@ const install = (files, dir) => {
 if (!values['skill-only']) {
   const vault = path.resolve(values.vault);
   if (!existsSync(path.join(vault, '.obsidian'))) die(`not an Obsidian vault (no .obsidian folder): ${vault}`);
-  const files = ['plugin/dist/main.js', 'plugin/manifest.json', 'plugin/styles.css'];
+  const files = ['plugin/dist/main.js', 'manifest.json', 'plugin/styles.css'];
   const missing = files.filter((f) => !existsSync(path.join(root, f)));
   if (missing.length) die(`missing ${missing.join(', ')}; run npm run build first`);
-  const { id } = JSON.parse(readFileSync(path.join(root, 'plugin/manifest.json'), 'utf8'));
+  const { id } = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   install(files, path.join(vault, '.obsidian', 'plugins', id));
 }
 
