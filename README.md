@@ -22,7 +22,7 @@ claude plugin install obsidian-comments --marketplace peopleskai/claude-code-com
 
 ![Leaving three comments on a design doc in Obsidian, running /doc-iterate in Claude Code, and the updated doc](docs/demo.gif)
 
-1. **Comment in Obsidian.** Select text, then right-click and choose **Claude Code comment**, or press `Ctrl/Cmd+Shift+M`. Pick a kind, type, and press Enter. Edit the note yourself as usual.
+1. **Comment in Obsidian.** Select text, then right-click and choose **Claude Code comment**. Pick a kind, type, and press Enter. Edit the note yourself as usual.
 2. **Run `/doc-iterate` in Claude Code.** Start Claude Code in your vault folder and give it the note's name:
 
    ```
@@ -39,4 +39,4 @@ In Obsidian, open **Settings → Claude Code Comments**:
 - **Use CriticMarkup highlights**: marks commented text as `{==text==}` instead of `==text==`. Applies to new comments only. Off by default.
 - **Save comment with**: the key that saves a comment. `Enter` (default), `Ctrl/Cmd+Enter`, or `None` to use only the button.
 
-To change the `Ctrl/Cmd+Shift+M` shortcut, open **Settings → Hotkeys** and search for **Add Claude Code comment**.
+To add a keyboard shortcut, open **Settings → Hotkeys** and search for **Add Claude Code comment**.

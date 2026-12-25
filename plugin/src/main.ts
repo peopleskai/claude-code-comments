@@ -33,7 +33,6 @@ export default class ClaudeCodeComments extends Plugin {
       id: 'add-comment',
       name: 'Add Claude Code comment',
       icon: 'message-square-plus',
-      hotkeys: [{ modifiers: ['Mod', 'Shift'], key: 'M' }],
       editorCheckCallback: (checking, editor) => {
         const target = targetAt(editor, formOf(this.settings));
         if (!target) return false;

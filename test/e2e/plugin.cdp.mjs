@@ -331,6 +331,8 @@ async function main() {
       await app.plugins.setEnable(true);
       await app.plugins.loadManifests();
       await app.plugins.enablePluginAndSave(id);
+      // The plugin ships no hotkey, so the checks bind one the way a user does in Settings > Hotkeys.
+      app.hotkeyManager.setHotkeys(`${id}:add-comment`, [{ modifiers: ['Mod', 'Shift'], key: 'M' }]);
       return !!app.plugins.plugins[id];
     }, ID), 'the plugin did not load');
 
@@ -351,13 +353,12 @@ async function main() {
         ok(m.kinds === 3 && m.focused, `kinds ${m.kinds}, textarea focused ${m.focused}`);
         return shot('E1');
       }],
-      ['E2', 'Mod+Shift+M is bound only to add-comment and opens the modal', async () => {
-        const bound = await run(() => {
-          const hm = app.hotkeyManager;
-          const isIt = (h) => h.key.toUpperCase() === 'M' && h.modifiers.length === 2 && h.modifiers.includes('Shift') && (h.modifiers.includes('Mod') || h.modifiers.includes('Ctrl'));
-          return app.commands.listCommands().map((c) => c.id).filter((id) => (hm.getHotkeys(id) ?? hm.getDefaultHotkeys(id) ?? []).some(isIt));
-        });
-        ok(show(bound) === show([`${ID}:add-comment`]), `bound to Mod+Shift+M: ${show(bound)}`);
+      ['E2', 'no command ships a default hotkey, and a hotkey the user binds opens the modal', async () => {
+        const [count, bound] = await run((id) => {
+          const ours = Object.keys(app.commands.commands).filter((c) => c.startsWith(`${id}:`));
+          return [ours.length, ours.filter((c) => app.hotkeyManager.getDefaultHotkeys(c)?.length)];
+        }, ID);
+        ok(count === 3 && !bound.length, `${count} commands, with a default hotkey: ${show(bound)}`);
         await openNote('Basics.md');
         await select('Another line');
         await key('M', MOD | SHIFT);
