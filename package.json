@@ -1,6 +1,6 @@
 {
   "name": "claude-code-comments",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Obsidian plugin + Claude Code /doc-iterate skill: leave questions, comments and research requests on a note for Claude Code to address.",

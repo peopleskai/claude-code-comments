@@ -4,7 +4,7 @@ Claude Code Comments lets you review an Obsidian note the way you review a docum
 
 ## Install
 
-You need Obsidian on desktop, [Claude Code](https://claude.com/claude-code) 2.1.292 or later, Node 20 or later, and git. Your vault must be a git repository with at least one commit.
+You need Obsidian 1.13 or later on desktop, [Claude Code](https://claude.com/claude-code) 2.1.292 or later, Node 20 or later, and git. Your vault must be a git repository with at least one commit.
 
 The plugin itself is free and makes no network requests. Claude Code needs a paid Claude plan or API credits. When you run `/doc-iterate`, Claude Code sends the note's text to Anthropic, and research requests may search the web.
 

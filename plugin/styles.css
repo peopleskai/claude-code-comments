@@ -1,6 +1,7 @@
-/* Obsidian's own highlight span wraps our marks for both ==text== and {==text==} anchors: clear it so
-   the kind colour shows. A user's highlight with no note has no .ccc-hl child and keeps Obsidian's colour. */
-.cm-s-obsidian span.cm-highlight:has(> .ccc-hl, > .ccc-raw) {
+/* Obsidian highlights the text of ==text== and {==text==} anchors too: clear that so the kind colour shows.
+   A user's highlight with no comment is not inside our marks and keeps Obsidian's colour. */
+.cm-s-obsidian .ccc-hl span.cm-highlight,
+.cm-s-obsidian .ccc-raw span.cm-highlight {
   background-color: transparent;
 }
 .ccc-hl {
@@ -16,7 +17,7 @@
   background-color: rgba(var(--color-purple-rgb), 0.22);
 }
 .ccc-hl.ccc-waiting {
-  text-decoration: underline dotted var(--text-accent);
+  border-bottom: 1px dotted var(--text-accent);
 }
 .ccc-raw {
   font-size: var(--font-smallest);

@@ -1,6 +1,6 @@
 {
   "name": "obsidian-comments",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "/doc-iterate: work through the Claude Code comments (questions, comments, research requests) left in an Obsidian note without overwriting your own edits. Pairs with the Claude Code Comments Obsidian plugin.",
   "author": { "name": "peopleskai" },
   "repository": "https://github.com/peopleskai/claude-code-comments",

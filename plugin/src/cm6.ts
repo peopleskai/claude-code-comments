@@ -1,5 +1,5 @@
-import { Decoration, ViewPlugin } from '@codemirror/view';
-import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
+import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 import type { Range } from '@codemirror/state';
 import { parse } from '../../skill/doc-iterate/ccformat.mjs';
 
@@ -19,6 +19,7 @@ function build(doc: string): DecorationSet {
   return Decoration.set(ranges, true);
 }
 
+/** Outer decorations wrap Obsidian's highlight spans, so styles.css can clear the spans inside ours. */
 export const commentHighlighter = (onDocChange: () => void) =>
   ViewPlugin.fromClass(
     class {
@@ -32,5 +33,5 @@ export const commentHighlighter = (onDocChange: () => void) =>
         onDocChange();
       }
     },
-    { decorations: (v) => v.decorations },
+    { provide: (plugin) => EditorView.outerDecorations.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none) },
   );

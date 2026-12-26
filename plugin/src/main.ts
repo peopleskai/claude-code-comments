@@ -42,7 +42,7 @@ export default class ClaudeCodeComments extends Plugin {
     });
     this.addCommand({
       id: 'copy-doc-iterate',
-      name: 'Copy /doc-iterate command',
+      name: 'Copy /doc-iterate for this note',
       icon: 'clipboard-copy',
       checkCallback: (checking) => this.copyActive(checking),
     });
@@ -82,7 +82,7 @@ export default class ClaudeCodeComments extends Plugin {
 
     this.statusEl = this.addStatusBarItem();
     this.statusEl.addClass('mod-clickable');
-    this.statusEl.setAttr('aria-label', 'Copy /doc-iterate command');
+    this.statusEl.setAttr('aria-label', 'Copy /doc-iterate for this note');
     this.registerDomEvent(this.statusEl, 'click', () => this.copyActive(false));
     const refresh = debounce(() => this.refreshStatus(), 100, true);
     this.registerEditorExtension(commentHighlighter(refresh));
